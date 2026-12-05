@@ -9,6 +9,32 @@ appear in that cell's output, and the following marker cell must run normally
 import sys
 import time
 from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+
+# Boot-wait policy for the JupyterLite/WebKit startup.
+# Local measurement (195 boots) found an occasional ~117 s stall in the
+# JupyterLite/WebKit boot sequence: it always recovers on its own, and a
+# page reload clears it immediately. The stall is in the client-side boot,
+# not in the server or the product code, but a 30 s wait flakes on it in
+# CI. So the boot wait allows 120 s, and on a timeout it reloads once and
+# waits again before giving up.
+BOOT_TIMEOUT_MS = 120_000
+
+
+def wait_for_lab_boot(page, base_url):
+    """Open the JupyterLab page and wait for the main dock panel.
+
+    Retries once after a reload if the first wait times out (see the
+    boot-stall note above).
+    """
+    page.goto(f"{base_url}/lab/index.html", wait_until="domcontentloaded")
+    try:
+        page.wait_for_selector("#jp-main-dock-panel", timeout=BOOT_TIMEOUT_MS)
+    except PlaywrightTimeoutError:
+        print("Boot wait timed out; reloading once and retrying...")
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("#jp-main-dock-panel", timeout=BOOT_TIMEOUT_MS)
 
 FLOOD_CODE = (
     "for i in range(30000):\n"
@@ -30,8 +56,7 @@ def main():
         page.on("console", lambda msg: print("PAGE LOG:", msg.type, msg.text))
         page.on("pageerror", lambda err: print("PAGE ERROR:", err))
 
-        page.goto(f"{base_url}/lab/index.html", wait_until="domcontentloaded")
-        page.wait_for_selector("#jp-main-dock-panel", timeout=30000)
+        wait_for_lab_boot(page, base_url)
         card = page.wait_for_selector('div.jp-LauncherCard[title*="Python"]', timeout=20000)
         card.click()
 
