@@ -24,6 +24,32 @@ import threading
 import time
 import urllib.request
 from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+
+# Boot-wait policy for the JupyterLite/WebKit startup.
+# Local measurement (195 boots) found an occasional ~117 s stall in the
+# JupyterLite/WebKit boot sequence: it always recovers on its own, and a
+# page reload clears it immediately. The stall is in the client-side boot,
+# not in the server or the product code, but a 30 s wait flakes on it in
+# CI. So the boot wait allows 120 s, and on a timeout it reloads once and
+# waits again before giving up.
+BOOT_TIMEOUT_MS = 120_000
+
+
+def wait_for_lab_boot(page, base_url):
+    """Open the JupyterLab page and wait for the main dock panel.
+
+    Retries once after a reload if the first wait times out (see the
+    boot-stall note above).
+    """
+    page.goto(f"{base_url}/lab/index.html", wait_until="domcontentloaded")
+    try:
+        page.wait_for_selector("#jp-main-dock-panel", timeout=BOOT_TIMEOUT_MS)
+    except PlaywrightTimeoutError:
+        print("Boot wait timed out; reloading once and retrying...")
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("#jp-main-dock-panel", timeout=BOOT_TIMEOUT_MS)
 
 EXTERNAL_URL = "https://example.com"
 
@@ -76,8 +102,7 @@ def main():
         console_texts = []
         page.on("console", lambda m: console_texts.append(m.text))
         page.on("pageerror", lambda err: print("PAGE ERROR:", err))
-        page.goto(f"{base_url}/lab/index.html", wait_until="domcontentloaded")
-        page.wait_for_selector("#jp-main-dock-panel", timeout=30000)
+        wait_for_lab_boot(page, base_url)
         res = page.evaluate("""async (ext) => {
             const out = {};
             try { const r = await fetch("jupyter-lite.json"); out.same = {ok: true, status: r.status}; }
