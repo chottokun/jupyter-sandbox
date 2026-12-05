@@ -199,7 +199,7 @@ impl RuntimePaths {
             )
         })?;
 
-        seed_initial_notebooks(&notebooks_dir)?;
+        seed_initial_notebooks_with_flag(&notebooks_dir, is_env_truthy("EJS_NO_SEED"))?;
 
         Ok(Self {
             jupyterlite_dir,
@@ -210,6 +210,18 @@ impl RuntimePaths {
             startup_warnings,
         })
     }
+}
+
+fn seed_initial_notebooks_with_flag(notebooks_dir: &Path, no_seed: bool) -> Result<(), String> {
+    if no_seed {
+        // エージェント実行等の隔離起動時は初期ノートブックの自動配置を抑止する
+        eprintln!(
+            "[seed] EJS_NO_SEED is enabled; skipping initial notebook seeding in '{}'",
+            notebooks_dir.display()
+        );
+        return Ok(());
+    }
+    seed_initial_notebooks(notebooks_dir)
 }
 
 fn seed_initial_notebooks(notebooks_dir: &Path) -> Result<(), String> {
@@ -237,6 +249,19 @@ fn non_empty_env(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+fn is_truthy_env_value(val: &str) -> bool {
+    matches!(
+        val.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes"
+    )
+}
+
+fn is_env_truthy(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .is_some_and(|v| is_truthy_env_value(&v))
 }
 
 fn is_valid_jupyterlite_dir(dir: &Path) -> bool {
@@ -1469,6 +1494,33 @@ mod tests {
                 fs::read_to_string(base.join(name)).unwrap(),
                 *expected,
                 "{name} should be seeded"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn truthy_env_value_parses_expected_flags() {
+        for truthy in ["1", "true", "TRUE", "True", "yes", "YES", "Yes", " 1 "] {
+            assert!(is_truthy_env_value(truthy), "{truthy:?} should be truthy");
+        }
+        for falsy in ["", "0", "false", "FALSE", "no", "NO", "2", "enabled"] {
+            assert!(!is_truthy_env_value(falsy), "{falsy:?} should not be truthy");
+        }
+    }
+
+    #[test]
+    fn seed_initial_notebooks_with_flag_skips_when_no_seed_is_true() {
+        let base = unique_temp_dir("no-seed-notebooks");
+        fs::create_dir_all(&base).unwrap();
+
+        seed_initial_notebooks_with_flag(&base, true).unwrap();
+
+        for (name, _) in SEED_NOTEBOOKS {
+            assert!(
+                !base.join(name).exists(),
+                "{name} should not be created when no_seed is true"
             );
         }
 

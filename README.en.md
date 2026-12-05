@@ -2,8 +2,8 @@
 
 # JupyterSandbox (Fully Isolated & AI-Integrated Desktop Jupyter Environment)
 
-[![CI](https://github.com/chottokun/electron-jupyter-sandbox/actions/workflows/ci.yml/badge.svg)](https://github.com/chottokun/electron-jupyter-sandbox/actions/workflows/ci.yml)
-[![GitHub Release](https://img.shields.io/github/v/release/chottokun/electron-jupyter-sandbox?color=blue&logo=github)](https://github.com/chottokun/electron-jupyter-sandbox/releases)
+[![CI](https://github.com/chottokun/jupyter-sandbox/actions/workflows/ci.yml/badge.svg)](https://github.com/chottokun/jupyter-sandbox/actions/workflows/ci.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/chottokun/jupyter-sandbox?color=blue&logo=github)](https://github.com/chottokun/jupyter-sandbox/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-informational)](#)
 [![Python: Pyodide](https://img.shields.io/badge/Pyodide-314.0.5-3776AB?logo=python&logoColor=white)](docs/architecture/version-matrix.en.md)
@@ -25,7 +25,7 @@ It comes standard with an integrated JupyterLab extension that **generates and c
 
 ## 📦 Usage (Installer & Portable Editions)
 
-Download either package from [GitHub Releases](https://github.com/chottokun/electron-jupyter-sandbox/releases):
+Download either package from [GitHub Releases](https://github.com/chottokun/jupyter-sandbox/releases):
 
 ### 1. Installer Edition (`JupyterSandbox-<version>-windows-setup.exe`)
 - Run the NSIS installer to install the application.
@@ -100,7 +100,7 @@ On first launch, the following sample notebooks are automatically seeded into `n
 
 - **Installer / Standard Edition**: On first launch when the new data directory (`<Documents>\JupyterSandbox`) is fresh, `notebooks/` and `config.json` (plus `settings/overrides.json`) are **automatically copied non-destructively without overwriting** from legacy locations (`<Documents>\ejs-tauri-spike`, `%LOCALAPPDATA%\ejs-tauri-spike\data`, and legacy Electron `%APPDATA%\electron-jupyter-sandbox\data`). Original data is preserved (`logs/` is excluded).
 - **Portable Edition**: Copy `.\data\` from your legacy Electron portable folder directly into the new portable ZIP folder.
-- **Legacy Electron Source Reference**: See Git tag [`legacy/electron-v2.1.0`](https://github.com/chottokun/electron-jupyter-sandbox/releases/tag/legacy/electron-v2.1.0).
+- **Legacy Electron Source Reference**: See Git tag [`legacy/electron-v2.1.0`](https://github.com/chottokun/jupyter-sandbox/releases/tag/legacy/electron-v2.1.0).
 
 ---
 

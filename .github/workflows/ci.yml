@@ -209,3 +209,4 @@ jobs:
           uv run python tests/e2e/e2e_webkit.py "$SERVER_URL" "$DATA_DIR"
           uv run python tests/e2e/check_font_auto.py "$SERVER_URL"
           uv run python tests/e2e/check_network_block.py "$SERVER_URL"
+          uv run python tests/e2e/check_stdout_cap.py "$SERVER_URL"

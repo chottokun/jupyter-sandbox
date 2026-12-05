@@ -2,8 +2,8 @@
 
 # JupyterSandbox (完全隔離型・AI連携デスクトップJupyter環境)
 
-[![CI](https://github.com/chottokun/electron-jupyter-sandbox/actions/workflows/ci.yml/badge.svg)](https://github.com/chottokun/electron-jupyter-sandbox/actions/workflows/ci.yml)
-[![GitHub Release](https://img.shields.io/github/v/release/chottokun/electron-jupyter-sandbox?color=blue&logo=github)](https://github.com/chottokun/electron-jupyter-sandbox/releases)
+[![CI](https://github.com/chottokun/jupyter-sandbox/actions/workflows/ci.yml/badge.svg)](https://github.com/chottokun/jupyter-sandbox/actions/workflows/ci.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/chottokun/jupyter-sandbox?color=blue&logo=github)](https://github.com/chottokun/jupyter-sandbox/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-informational)](#)
 [![Python: Pyodide](https://img.shields.io/badge/Pyodide-314.0.5-3776AB?logo=python&logoColor=white)](docs/architecture/version-matrix.md)
@@ -25,7 +25,7 @@ WebAssembly (Pyodide) ベースの **JupyterLite** を **Tauri 2 (Rust + OS WebV
 
 ## 📦 使い方（配布版の導入・起動）
 
-[GitHub Releases](https://github.com/chottokun/electron-jupyter-sandbox/releases) から以下のいずれかをダウンロードして利用できます。
+[GitHub Releases](https://github.com/chottokun/jupyter-sandbox/releases) から以下のいずれかをダウンロードして利用できます。
 
 ### 1. インストーラー版 (`JupyterSandbox-<version>-windows-setup.exe`)
 - NSIS インストーラーを実行して導入します。
@@ -100,7 +100,7 @@ Tauri 2 本番版は **完全隔離 (`STRICT`) 専用** として動作します
 
 - **インストーラー版 / 通常起動**: 初回起動時、新しい保存先（`<Documents>\JupyterSandbox`）が空である場合に限り、旧保存先（`<Documents>\ejs-tauri-spike`、`%LOCALAPPDATA%\ejs-tauri-spike\data`、旧 Electron 版 `%APPDATA%\electron-jupyter-sandbox\data`）から `notebooks/` と `config.json`（および `settings/overrides.json`）を **非破壊・非上書きで自動コピー移行** します（元データは削除されません、`logs/` は除外）。
 - **ポータブル版**: 旧 Electron ポータブル版フォルダ内の `.\data\` を、新しいポータブル ZIP 展開フォルダ直下へそのままコピーすることでデータを引き継げます。
-- **旧 Electron v2.1.0 ソース参照**: 旧実装を参照する場合は Git タグ [`legacy/electron-v2.1.0`](https://github.com/chottokun/electron-jupyter-sandbox/releases/tag/legacy/electron-v2.1.0) を確認してください。
+- **旧 Electron v2.1.0 ソース参照**: 旧実装を参照する場合は Git タグ [`legacy/electron-v2.1.0`](https://github.com/chottokun/jupyter-sandbox/releases/tag/legacy/electron-v2.1.0) を確認してください。
 
 ---
 

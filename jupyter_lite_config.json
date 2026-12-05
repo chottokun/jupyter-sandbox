@@ -5,7 +5,8 @@
     "federated_extensions": [
       "packages/ai-copy-extension/labextension",
       "packages/preload-extension/labextension",
-      "packages/host-drive-extension/labextension"
+      "packages/host-drive-extension/labextension",
+      "packages/agent-bridge-extension/labextension"
     ]
   },
   "PyodideAddon": {

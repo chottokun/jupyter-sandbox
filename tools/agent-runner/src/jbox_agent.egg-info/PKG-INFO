@@ -1,0 +1,56 @@
+Metadata-Version: 2.4
+Name: jbox-agent
+Version: 0.1.0
+Summary: JupyterSandbox Headless Agent Runner CLI
+Requires-Python: >=3.11
+Description-Content-Type: text/markdown
+Requires-Dist: playwright==1.64.0
+
+# jbox-agent (`tools/agent-runner`)
+
+JupyterSandbox のヘッドレス実行・セル粒度セッション操作を行うエージェント向け CLI ツールです。
+
+## インストール / 実行方法
+
+```bash
+uv run --project tools/agent-runner jbox-agent --help
+```
+
+## 環境変数
+
+- `JBOX_SERVER_BIN`: Rust サーババイナリのパス（未指定時は `src-tauri/target/release/jupyter-sandbox` → PATH の `jupyter-sandbox`）
+- `EJS_JUPYTERLITE_DIR`: `jupyterlite/` ビルドディレクトリのパス（未指定時はリポジトリ直下の `jupyterlite/`）
+- `JBOX_RUNS_ROOT`: 隔離ワークスペースのルート（既定: `~/.cache/jupyter-sandbox-agent/runs`）
+
+## バッチ実行
+
+```bash
+jbox-agent run path/to/notebook.ipynb --input-file data.csv --browser webkit --timeout 300 --cell-timeout 60
+```
+
+- 標準出力: `RunResult` JSON (`schema_version: "1.0"`)
+- 標準エラー: 人間向けサマリ
+
+### 終了コード
+
+| ステータス | 終了コード | 説明 |
+|---|---:|---|
+| `succeeded` | `0` | 全セル正常完了 |
+| `cell_error` | `10` | セル実行エラー発生 |
+| `timeout` | `11` | 全体またはセルタイムアウト |
+| `crash` | `12` | ブラウザ・サーバのクラッシュ |
+| `infra_error` | `13` | 入力ファイル・バイナリ不足等の環境エラー |
+| (引数エラー) | `2` | `argparse` による CLI 引数エラー |
+
+## セッション操作
+
+```bash
+jbox-agent session start notebook.ipynb
+jbox-agent session get-cells <session_id>
+jbox-agent session set-cell <session_id> --index 0 --source "x = 42"
+jbox-agent session run-cell <session_id> --index 0
+jbox-agent session exec <session_id> --code "print(x)"
+jbox-agent session close <session_id> --publish-to ./out
+jbox-agent session list
+jbox-agent session gc
+```

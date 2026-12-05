@@ -4,6 +4,8 @@ import { PageConfig } from '@jupyterlab/coreutils';
 
 const executedSessionIds = new Set<string>();
 const MAX_SYNC_FILE_SIZE = 20 * 1024 * 1024; // 20MB 上限
+const DEFAULT_STDOUT_LIMIT_BYTES = 512 * 1024; // セルごとの stdout 上限 (512 KiB)
+const DEFAULT_STDERR_LIMIT_BYTES = 256 * 1024; // セルごとの stderr 上限 (256 KiB)
 
 /**
  * プリロード状況や同期完了を画面右下にトースト通知する軽量ヘルパー
@@ -71,6 +73,44 @@ const preloadPlugin: JupyterFrontEndPlugin<void> = {
 
     const preloadFinishedSessionIds = new Set<string>();
     const syncingSessionIds = new Set<string>();
+    type PreloadStatus = 'pending' | 'ok' | 'warning';
+    const preloadStatuses = new Map<string, PreloadStatus>();
+    const preloadWaiters = new Map<string, Array<(result: { status: 'ok' | 'warning' }) => void>>();
+
+    const completePreload = (sessionId: string, status: 'ok' | 'warning') => {
+      preloadFinishedSessionIds.add(sessionId);
+      preloadStatuses.set(sessionId, status);
+      const waiters = preloadWaiters.get(sessionId);
+      if (waiters) {
+        preloadWaiters.delete(sessionId);
+        for (const resolve of waiters) {
+          resolve({ status });
+        }
+      }
+      window.dispatchEvent(
+        new CustomEvent('jbox:preload-complete', {
+          detail: { sessionId, status }
+        })
+      );
+    };
+
+    // トースト監視に依存せずプリロード完了を待機できるよう window.__JBOX_PRELOAD__ を公開
+    (window as any).__JBOX_PRELOAD__ = {
+      waitForPreload: (sessionId: string): Promise<{ status: 'ok' | 'warning' }> => {
+        const current = preloadStatuses.get(sessionId);
+        if (current === 'ok' || current === 'warning') {
+          return Promise.resolve({ status: current });
+        }
+        return new Promise((resolve) => {
+          const list = preloadWaiters.get(sessionId) || [];
+          list.push(resolve);
+          preloadWaiters.set(sessionId, list);
+        });
+      },
+      getStatus: (sessionId: string): PreloadStatus | undefined => {
+        return preloadStatuses.get(sessionId);
+      }
+    };
 
     /**
      * セル実行後の双方向ファイル同期 (Host <-> Pyodide MEMFS)
@@ -123,10 +163,13 @@ await _sandbox_run_sync()
       const sessionId = sessionContext.session?.id || '';
       if (executedSessionIds.has(sessionId)) return;
       executedSessionIds.add(sessionId);
+      preloadStatuses.set(sessionId, 'pending');
 
       // jupyter-config-data から設定を取得
       let pyodidePackages: string[] = [];
       let piplitePackages: string[] = [];
+      let stdoutLimitBytes = DEFAULT_STDOUT_LIMIT_BYTES;
+      let stderrLimitBytes = DEFAULT_STDERR_LIMIT_BYTES;
       // 多層防御: パッケージ名が正規表現に合致するもののみ許可
       const sanitizeList = (list: unknown): string[] => {
         if (!Array.isArray(list)) return [];
@@ -145,6 +188,20 @@ await _sandbox_run_sync()
           const kSettings = settings['@jupyterlite/pyodide-kernel-extension:kernel'] || {};
           pyodidePackages = sanitizeList(kSettings.loadPyodideOptions?.packages);
           piplitePackages = sanitizeList(kSettings.piplitePreloadPackages);
+          if (
+            typeof kSettings.sandboxStdoutLimitBytes === 'number' &&
+            Number.isFinite(kSettings.sandboxStdoutLimitBytes) &&
+            kSettings.sandboxStdoutLimitBytes >= 0
+          ) {
+            stdoutLimitBytes = Math.floor(kSettings.sandboxStdoutLimitBytes);
+          }
+          if (
+            typeof kSettings.sandboxStderrLimitBytes === 'number' &&
+            Number.isFinite(kSettings.sandboxStderrLimitBytes) &&
+            kSettings.sandboxStderrLimitBytes >= 0
+          ) {
+            stderrLimitBytes = Math.floor(kSettings.sandboxStderrLimitBytes);
+          }
         }
       } catch (err) {
         console.warn('[Preload] 設定のパースに失敗しました:', err);
@@ -295,6 +352,129 @@ async def _sandbox_auto_preload():
     await _push_memfs_files()
     importlib.invalidate_caches()
 
+    # 第1層キャップ: セルごとの stdout/stderr 上限ラッパーとフラッシュ間引きの登録
+    # 二重インストール防止のため既存のファイル同期フックとは別ガードで管理する
+    if not getattr(builtins, "_sandbox_stream_cap_installed", False):
+        import sys, time
+
+        class _SandboxCappedStream:
+            _FLUSH_BYTES = 8192
+            _FLUSH_INTERVAL_SEC = 0.05
+
+            def __init__(self, raw_stream, stream_name, limit_bytes):
+                self._raw = raw_stream
+                self._stream_name = stream_name
+                self._limit_bytes = limit_bytes
+                self._buf = []
+                self._buf_bytes = 0
+                self._accepted_bytes = 0
+                self._dropped_bytes = 0
+                self._notified = False
+                self._last_flush = time.monotonic()
+
+            def reset_cell(self):
+                self._buf.clear()
+                self._buf_bytes = 0
+                self._accepted_bytes = 0
+                self._dropped_bytes = 0
+                self._notified = False
+                self._last_flush = time.monotonic()
+
+            def _drain_buffer(self):
+                if self._buf:
+                    chunk = "".join(self._buf)
+                    self._buf.clear()
+                    self._buf_bytes = 0
+                    self._raw.write(chunk)
+                self._last_flush = time.monotonic()
+
+            def write(self, s):
+                if not s:
+                    return 0
+                if not isinstance(s, str):
+                    s = str(s)
+                orig_len = len(s)
+                encoded = s.encode("utf-8", errors="replace")
+                byte_len = len(encoded)
+                remaining = self._limit_bytes - self._accepted_bytes
+
+                if remaining <= 0:
+                    self._dropped_bytes += byte_len
+                elif byte_len <= remaining:
+                    self._buf.append(s)
+                    self._buf_bytes += byte_len
+                    self._accepted_bytes += byte_len
+                else:
+                    kept = encoded[:remaining].decode("utf-8", errors="ignore")
+                    kept_bytes = len(kept.encode("utf-8"))
+                    if kept:
+                        self._buf.append(kept)
+                        self._buf_bytes += kept_bytes
+                        self._accepted_bytes += kept_bytes
+                    self._dropped_bytes += byte_len - kept_bytes
+
+                # 8 KiB 以上または前回フラッシュから 50 ms 以上経過で実ストリームへ書き出す
+                if self._buf_bytes >= self._FLUSH_BYTES or (
+                    self._buf and (time.monotonic() - self._last_flush) >= self._FLUSH_INTERVAL_SEC
+                ):
+                    self._drain_buffer()
+
+                return orig_len
+
+            def writelines(self, lines):
+                for line in lines:
+                    self.write(line)
+
+            def flush(self):
+                self._drain_buffer()
+                if hasattr(self._raw, "flush"):
+                    self._raw.flush()
+
+            def finalize_cell(self):
+                self.flush()
+                if self._dropped_bytes > 0 and not self._notified:
+                    self._notified = True
+                    notice = (
+                        f"\\n... [truncated: per-cell {self._stream_name} limit "
+                        f"{self._limit_bytes} bytes exceeded; {self._dropped_bytes} bytes dropped]\\n"
+                    )
+                    self._raw.write(notice)
+                    if hasattr(self._raw, "flush"):
+                        self._raw.flush()
+
+            def __getattr__(self, name):
+                return getattr(self._raw, name)
+
+        _stdout_cap = _SandboxCappedStream(sys.stdout, "stdout", ${stdoutLimitBytes})
+        _stderr_cap = _SandboxCappedStream(sys.stderr, "stderr", ${stderrLimitBytes})
+        sys.stdout = _stdout_cap
+        sys.stderr = _stderr_cap
+
+        try:
+            import IPython
+            ip = IPython.get_ipython()
+            if ip is not None:
+                def _on_cap_pre_run_cell(info=None):
+                    try:
+                        _stdout_cap.reset_cell()
+                        _stderr_cap.reset_cell()
+                    except Exception:
+                        pass
+
+                def _on_cap_post_run_cell(result=None):
+                    try:
+                        _stdout_cap.finalize_cell()
+                        _stderr_cap.finalize_cell()
+                    except Exception:
+                        pass
+
+                ip.events.register("pre_run_cell", _on_cap_pre_run_cell)
+                ip.events.register("post_run_cell", _on_cap_post_run_cell)
+        except Exception:
+            pass
+
+        builtins._sandbox_stream_cap_installed = True
+
 await _sandbox_auto_preload()
 `;
 
@@ -305,12 +485,12 @@ await _sandbox_auto_preload()
       });
 
       future.done.then(() => {
-        preloadFinishedSessionIds.add(sessionId);
+        completePreload(sessionId, 'ok');
         console.log('[Preload] パッケージおよびホストデータのプリロードが完了しました:', { pyodidePackages, piplitePackages });
         showToast('✅ ライブラリとデータの準備が完了しました', 2500);
         refreshFileBrowser();
       }).catch(() => {
-        preloadFinishedSessionIds.add(sessionId);
+        completePreload(sessionId, 'warning');
         showToast('⚠️ プリロード中に一部警告が発生しました', 3000);
       });
     };
@@ -326,6 +506,7 @@ await _sandbox_auto_preload()
           const sid = nbPanel.sessionContext.session?.id || '';
           executedSessionIds.delete(sid);
           preloadFinishedSessionIds.delete(sid);
+          preloadStatuses.delete(sid);
           wasBusy = false;
         } else if (status === 'busy') {
           const sid = nbPanel.sessionContext.session?.id || '';

@@ -1,6 +1,6 @@
 {
   "name": "electron-jupyter-sandbox",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "完全隔離型・AI連携デスクトップJupyter環境",
   "license": "MIT",
   "private": true,
@@ -8,7 +8,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build:ext": "npm run --workspace=@electron-jupyter-sandbox/ai-copy-extension build && npm run --workspace=@electron-jupyter-sandbox/preload-extension build && npm run --workspace=@electron-jupyter-sandbox/host-drive-extension build",
+    "build:ext": "npm run --workspace=@electron-jupyter-sandbox/ai-copy-extension build && npm run --workspace=@electron-jupyter-sandbox/preload-extension build && npm run --workspace=@electron-jupyter-sandbox/host-drive-extension build && npm run --workspace=@electron-jupyter-sandbox/agent-bridge-extension build",
     "build:jupyter": "uv run jupyter lite build --config jupyter_lite_config.json",
     "build": "npm run build:ext && npm run build:jupyter",
     "dev": "tauri dev",
