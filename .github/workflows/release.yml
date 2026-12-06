@@ -97,6 +97,90 @@ jobs:
 
           Get-ChildItem -Path "dist"
 
+      - name: Package agent-runner ZIP into dist/
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          $stageParent = "agent-runner-stage"
+          $stageDir = Join-Path $stageParent "agent-runner"
+          if (Test-Path $stageParent) {
+            Remove-Item -Recurse -Force $stageParent
+          }
+          New-Item -ItemType Directory -Path (Join-Path $stageDir "src/jbox_agent") -Force | Out-Null
+          New-Item -ItemType Directory -Path (Join-Path $stageDir "docs/agent-lane") -Force | Out-Null
+          New-Item -ItemType Directory -Path (Join-Path $stageDir "docs/references") -Force | Out-Null
+
+          Copy-Item "tools/agent-runner/pyproject.toml" -Destination (Join-Path $stageDir "pyproject.toml")
+          Copy-Item "tools/agent-runner/uv.lock" -Destination (Join-Path $stageDir "uv.lock")
+          Copy-Item "LICENSE" -Destination (Join-Path $stageDir "LICENSE")
+
+          $readmeContent = Get-Content -Path "tools/agent-runner/README.md" -Raw -Encoding utf8
+          $readmeContent = $readmeContent.Replace("../../docs/agent-lane/", "docs/agent-lane/")
+          Set-Content -Path (Join-Path $stageDir "README.md") -Value $readmeContent -Encoding utf8 -NoNewline
+
+          $pkgSrcRoot = (Resolve-Path "tools/agent-runner/src/jbox_agent").Path
+          $pyFiles = Get-ChildItem -Path $pkgSrcRoot -Recurse -File -Filter "*.py" | Where-Object {
+            $_.FullName -notmatch '(__pycache__|\.egg-info)'
+          }
+          if (-not $pyFiles) {
+            throw "No .py files found in tools/agent-runner/src/jbox_agent"
+          }
+          foreach ($pyFile in $pyFiles) {
+            $relPath = [System.IO.Path]::GetRelativePath($pkgSrcRoot, $pyFile.FullName)
+            $destPath = Join-Path (Join-Path $stageDir "src/jbox_agent") $relPath
+            $destParent = Split-Path -Parent $destPath
+            if (-not (Test-Path $destParent)) {
+              New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+            }
+            Copy-Item $pyFile.FullName -Destination $destPath
+          }
+
+          $agentLaneDocs = Get-ChildItem -Path "docs/agent-lane" -File -Filter "*.md"
+          if (-not $agentLaneDocs) {
+            throw "No markdown files found in docs/agent-lane"
+          }
+          foreach ($doc in $agentLaneDocs) {
+            Copy-Item $doc.FullName -Destination (Join-Path $stageDir "docs/agent-lane/$($doc.Name)")
+          }
+
+          Copy-Item "docs/references/bundled-packages.md" -Destination (Join-Path $stageDir "docs/references/bundled-packages.md")
+
+          $requiredFiles = @(
+            "pyproject.toml",
+            "uv.lock",
+            "README.md",
+            "LICENSE",
+            "src/jbox_agent/__init__.py",
+            "src/jbox_agent/cli.py",
+            "docs/agent-lane/mcp-guide.md",
+            "docs/references/bundled-packages.md"
+          )
+          foreach ($rel in $requiredFiles) {
+            $checkPath = Join-Path $stageDir $rel
+            if (-not (Test-Path $checkPath -PathType Leaf)) {
+              throw "Missing required staged file: $rel"
+            }
+          }
+
+          if (-not (Test-Path "dist")) {
+            New-Item -ItemType Directory -Path "dist" | Out-Null
+          }
+          $zipPath = Join-Path (Resolve-Path "dist").Path "JupyterSandbox-${version}-agent-runner.zip"
+          if (Test-Path $zipPath) {
+            Remove-Item -Force $zipPath
+          }
+          Push-Location $stageParent
+          try {
+            & tar.exe -a -c -f $zipPath "agent-runner"
+            if ($LASTEXITCODE -ne 0) {
+              throw "tar.exe failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Pop-Location
+          }
+          Get-Item $zipPath
+
       - name: Scan build artifacts with Microsoft Defender
         shell: pwsh
         run: |
@@ -167,6 +251,7 @@ jobs:
             ## 📦 Release Assets
             - **Installer (NSIS)**: `JupyterSandbox-<version>-windows-setup.exe`
             - **Portable Version**: `JupyterSandbox-<version>-windows-portable.zip`
+            - **Agent Runner (MCP/CLI for agent integration, Linux/macOS)**: `JupyterSandbox-<version>-agent-runner.zip` — POSIX only; extract, set JBOX_SERVER_BIN and EJS_JUPYTERLITE_DIR, then run `uv run --project agent-runner jbox-agent ...` (see docs/agent-lane/mcp-guide.md inside the zip).
             - **Checksum File**: `SHA256SUMS.txt`
 
             ## 🛡️ Security & Integrity Verification
