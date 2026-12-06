@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import mimetypes
 import shutil
 from pathlib import Path
@@ -23,15 +24,65 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _normalize_staged_kernelspec(dest_nb: Path) -> str | None:
+    """ステージング済み .ipynb の kernelspec を必要に応じて 'python' へ正規化・補完する。"""
+    try:
+        data = json.loads(dest_nb.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+    if not isinstance(data, dict):
+        return None
+
+    metadata = data.get("metadata")
+    if metadata is None:
+        metadata = {}
+        data["metadata"] = metadata
+    elif not isinstance(metadata, dict):
+        return None
+
+    kernelspec = metadata.get("kernelspec")
+    if kernelspec is None:
+        metadata["kernelspec"] = {
+            "name": "python",
+            "display_name": "Python (Pyodide)",
+            "language": "python",
+        }
+        dest_nb.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return "kernelspec added: python (staged copy only)"
+
+    if not isinstance(kernelspec, dict):
+        return None
+
+    orig_name = kernelspec.get("name")
+    if orig_name == "python":
+        return None
+
+    kernelspec["name"] = "python"
+    kernelspec["display_name"] = "Python (Pyodide)"
+    if not isinstance(orig_name, str) or not orig_name:
+        kernelspec.setdefault("language", "python")
+        dest_nb.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return "kernelspec added: python (staged copy only)"
+
+    dest_nb.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return f"kernelspec normalized: '{orig_name}' -> 'python' (staged copy only)"
+
+
 def stage_inputs(
     notebook_path: Path,
     input_files: list[Path],
     notebooks_dir: Path,
-) -> str:
+) -> tuple[str, list[str]]:
     """入力 .ipynb と追加ファイルを隔離 notebooks/ へコピーする（原本不干渉）。"""
     notebooks_dir.mkdir(parents=True, exist_ok=True)
     dest_nb = notebooks_dir / notebook_path.name
     shutil.copy2(notebook_path, dest_nb)
+
+    notes: list[str] = []
+    note = _normalize_staged_kernelspec(dest_nb)
+    if note is not None:
+        notes.append(note)
 
     for src in input_files:
         if src.is_dir():
@@ -39,7 +90,7 @@ def stage_inputs(
         else:
             shutil.copy2(src, notebooks_dir / src.name)
 
-    return notebook_path.name
+    return notebook_path.name, notes
 
 
 def snapshot_directory(notebooks_dir: Path) -> dict[str, dict[str, Any]]:
