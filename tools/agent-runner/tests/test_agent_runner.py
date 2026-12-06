@@ -139,8 +139,9 @@ def test_snapshot_diff_and_non_destructive_publish(tmp_path: Path) -> None:
     csv.write_text("a,b\n1,2\n", encoding="utf-8")
 
     notebooks_dir = tmp_path / "data" / "notebooks"
-    staged_rel = stage_inputs(nb, [csv], notebooks_dir)
+    staged_rel, staging_notes = stage_inputs(nb, [csv], notebooks_dir)
     assert staged_rel == "test.ipynb"
+    assert staging_notes == ["kernelspec added: python (staged copy only)"]
 
     before = snapshot_directory(notebooks_dir)
 
@@ -243,3 +244,109 @@ def test_csp_console_extraction_and_dedup_policy_audit(tmp_path: Path) -> None:
         {"url": "https://example.com/api", "resource_type": "fetch", "source": "route"},
         {"url": "https://cdn.example.net/app.js", "resource_type": "csp", "source": "csp"},
     ]
+
+
+def test_stage_inputs_normalizes_non_python_kernelspec(tmp_path: Path) -> None:
+    """python3 等の kernelspec.name をステージング側のみ python に正規化し、原本は変更しない。"""
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    nb_data = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {
+            "kernelspec": {
+                "name": "python3",
+                "display_name": "Python 3 (ipykernel)",
+                "language": "python",
+            }
+        },
+        "cells": [],
+    }
+    nb = src_dir / "py3.ipynb"
+    orig_text = json.dumps(nb_data, ensure_ascii=False, indent=2)
+    nb.write_text(orig_text, encoding="utf-8")
+
+    notebooks_dir = tmp_path / "staged"
+    staged_rel, notes = stage_inputs(nb, [], notebooks_dir)
+    assert staged_rel == "py3.ipynb"
+    assert notes == ["kernelspec normalized: 'python3' -> 'python' (staged copy only)"]
+
+    # 原本は不変
+    assert nb.read_text(encoding="utf-8") == orig_text
+
+    # ステージング側のみ name と display_name が書き換わり、language は保持される
+    staged_data = json.loads((notebooks_dir / "py3.ipynb").read_text(encoding="utf-8"))
+    ks = staged_data["metadata"]["kernelspec"]
+    assert ks["name"] == "python"
+    assert ks["display_name"] == "Python (Pyodide)"
+    assert ks["language"] == "python"
+
+
+def test_stage_inputs_adds_missing_kernelspec(tmp_path: Path) -> None:
+    """metadata.kernelspec または metadata 自体が無い場合、ステージング側のみ kernelspec を追加する。"""
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+
+    # 1) metadata あり・kernelspec なし
+    nb_no_ks = src_dir / "noks.ipynb"
+    no_ks_text = json.dumps({"nbformat": 4, "metadata": {"language_info": {"name": "python"}}, "cells": []})
+    nb_no_ks.write_text(no_ks_text, encoding="utf-8")
+    dir_no_ks = tmp_path / "staged_noks"
+    rel_no_ks, notes_no_ks = stage_inputs(nb_no_ks, [], dir_no_ks)
+    assert rel_no_ks == "noks.ipynb"
+    assert notes_no_ks == ["kernelspec added: python (staged copy only)"]
+    assert nb_no_ks.read_text(encoding="utf-8") == no_ks_text
+    staged_no_ks = json.loads((dir_no_ks / "noks.ipynb").read_text(encoding="utf-8"))
+    assert staged_no_ks["metadata"]["kernelspec"] == {
+        "name": "python",
+        "display_name": "Python (Pyodide)",
+        "language": "python",
+    }
+    assert staged_no_ks["metadata"]["language_info"] == {"name": "python"}
+
+    # 2) metadata 自体なし
+    nb_no_meta = src_dir / "nometa.ipynb"
+    no_meta_text = json.dumps({"nbformat": 4, "cells": []})
+    nb_no_meta.write_text(no_meta_text, encoding="utf-8")
+    dir_no_meta = tmp_path / "staged_nometa"
+    rel_no_meta, notes_no_meta = stage_inputs(nb_no_meta, [], dir_no_meta)
+    assert rel_no_meta == "nometa.ipynb"
+    assert notes_no_meta == ["kernelspec added: python (staged copy only)"]
+    assert nb_no_meta.read_text(encoding="utf-8") == no_meta_text
+    staged_no_meta = json.loads((dir_no_meta / "nometa.ipynb").read_text(encoding="utf-8"))
+    assert staged_no_meta["metadata"]["kernelspec"] == {
+        "name": "python",
+        "display_name": "Python (Pyodide)",
+        "language": "python",
+    }
+
+
+def test_stage_inputs_preserves_python_and_invalid_json(tmp_path: Path) -> None:
+    """name=='python' と不正 JSON はそのままコピーしノートを出さない。"""
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+
+    # 1) name == "python" は不変
+    nb_py = src_dir / "ok.ipynb"
+    py_data = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {"kernelspec": {"name": "python", "display_name": "Custom", "language": "python"}},
+        "cells": [],
+    }
+    py_text = json.dumps(py_data)
+    nb_py.write_text(py_text, encoding="utf-8")
+    dir_py = tmp_path / "staged_py"
+    _, notes_py = stage_inputs(nb_py, [], dir_py)
+    assert notes_py == []
+    assert (dir_py / "ok.ipynb").read_text(encoding="utf-8") == py_text
+
+    # 2) 不正 JSON は素通しで例外にしない
+    nb_bad = src_dir / "bad.ipynb"
+    bad_text = "{not valid json"
+    nb_bad.write_text(bad_text, encoding="utf-8")
+    dir_bad = tmp_path / "staged_bad"
+    rel_bad, notes_bad = stage_inputs(nb_bad, [], dir_bad)
+    assert rel_bad == "bad.ipynb"
+    assert notes_bad == []
+    assert (dir_bad / "bad.ipynb").read_text(encoding="utf-8") == bad_text

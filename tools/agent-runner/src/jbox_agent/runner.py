@@ -151,7 +151,7 @@ async def run_notebook(
     )
     core.prepare_dirs()
 
-    staged_nb_rel = stage_inputs(notebook_path, input_files or [], core.notebooks_dir)
+    staged_nb_rel, staging_notes = stage_inputs(notebook_path, input_files or [], core.notebooks_dir)
     before_snap = snapshot_directory(core.notebooks_dir)
 
     preload_ms = 0
@@ -160,7 +160,7 @@ async def run_notebook(
     status = "succeeded"
     error_message: str | None = None
     cell_results: list[dict[str, Any]] = []
-    warnings: list[str] = []
+    warnings: list[str] = list(staging_notes)
     executed_rel_path: str | None = None
     executed_sha256: str | None = None
     generated_artifacts: list[dict[str, Any]] = []
