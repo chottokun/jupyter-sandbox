@@ -192,6 +192,10 @@ npm run package:mac
   - [JupyterLab UI 日本語化手順書 (`docs/playbooks/localization.md`)](docs/playbooks/localization.md)
 - 🛠️ **リファレンス (`docs/references/`)**
   - [トラブルシューティング & ナレッジベース (`docs/references/troubleshooting.md`)](docs/references/troubleshooting.md)
+- 🤖 **エージェント連携レーン (`docs/agent-lane/`)**
+  - [エージェント連携レーン API リファレンス (`docs/agent-lane/api.md`)](docs/agent-lane/api.md)
+  - [エージェント連携レーン利用ガイド (`docs/agent-lane/agent-guide.md`)](docs/agent-lane/agent-guide.md)
+  - [MCP クライアント利用ガイド (`docs/agent-lane/mcp-guide.md`)](docs/agent-lane/mcp-guide.md)
 
 ---
 
