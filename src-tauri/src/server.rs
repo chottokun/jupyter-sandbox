@@ -10,6 +10,12 @@ use tiny_http::{Header, Request, Response, Server, StatusCode};
 struct ServerState {
     paths: RuntimePaths,
     port: u16,
+    enable_agent_bridge: bool,
+}
+
+fn should_enable_agent_bridge() -> bool {
+    std::env::var("EJS_SERVER_ONLY").as_deref() == Ok("1")
+        && std::env::var("EJS_AGENT_BRIDGE").as_deref() == Ok("1")
 }
 
 fn bind_server() -> Result<(Server, u16), String> {
@@ -33,7 +39,12 @@ fn bind_server() -> Result<(Server, u16), String> {
 pub fn start(paths: RuntimePaths) -> Result<(u16, JoinHandle<()>), String> {
     let (server, port) = bind_server()?;
 
-    let state = Arc::new(ServerState { paths, port });
+    let enable_agent_bridge = should_enable_agent_bridge();
+    let state = Arc::new(ServerState {
+        paths,
+        port,
+        enable_agent_bridge,
+    });
     let server = Arc::new(server);
 
     let supervisor = thread::spawn(move || {
@@ -143,7 +154,11 @@ fn build_merged_kernel_settings(
     Value::Object(merged)
 }
 
-fn build_jupyter_lite_json_body(raw: &str, paths: &RuntimePaths) -> Result<String, String> {
+fn build_jupyter_lite_json_body(
+    raw: &str,
+    paths: &RuntimePaths,
+    enable_agent_bridge: bool,
+) -> Result<String, String> {
     let mut root: Value =
         serde_json::from_str(raw).map_err(|e| format!("Invalid jupyter-lite.json: {e}"))?;
 
@@ -166,6 +181,12 @@ fn build_jupyter_lite_json_body(raw: &str, paths: &RuntimePaths) -> Result<Strin
     ensure_object_field(config_data, "litePluginSettings")
         .insert(plugin_id.to_string(), merged_kernel_settings);
 
+    if enable_agent_bridge {
+        config_data.insert("jboxAgentBridge".to_string(), Value::Bool(true));
+    } else {
+        config_data.remove("jboxAgentBridge");
+    }
+
     Ok(serde_json::to_string(&root).unwrap_or_else(|_| "{}".to_string()))
 }
 
@@ -180,7 +201,7 @@ fn handle_jupyter_lite_json(request: Request, state: &ServerState, json_path: &P
         }
     };
 
-    let body = match build_jupyter_lite_json_body(&raw, &state.paths) {
+    let body = match build_jupyter_lite_json_body(&raw, &state.paths, state.enable_agent_bridge) {
         Ok(b) => b,
         Err(msg) => {
             let resp = Response::from_string(msg).with_status_code(StatusCode(500));
@@ -323,9 +344,10 @@ mod tests {
         .to_string();
 
         // First request: no config.json -> DEFAULT_PRELOAD_PACKAGES
-        let out1: Value =
-            serde_json::from_str(&build_jupyter_lite_json_body(&base_json, &paths).unwrap())
-                .unwrap();
+        let out1: Value = serde_json::from_str(
+            &build_jupyter_lite_json_body(&base_json, &paths, false).unwrap(),
+        )
+        .unwrap();
         let overrides1 = &out1["jupyter-config-data"]["settingsOverrides"];
         assert_eq!(
             overrides1["@jupyterlab/apputils-extension:themes"]["theme"],
@@ -347,9 +369,10 @@ mod tests {
             r#"{"preloadPackages": ["scipy", "seaborn"]}"#,
         )
         .unwrap();
-        let out2: Value =
-            serde_json::from_str(&build_jupyter_lite_json_body(&base_json, &paths).unwrap())
-                .unwrap();
+        let out2: Value = serde_json::from_str(
+            &build_jupyter_lite_json_body(&base_json, &paths, false).unwrap(),
+        )
+        .unwrap();
         let kernel2 =
             &out2["jupyter-config-data"]["settingsOverrides"]
                 ["@jupyterlite/pyodide-kernel-extension:kernel"];
@@ -359,6 +382,54 @@ mod tests {
             out2["jupyter-config-data"]["settingsOverrides"]
                 ["@jupyterlab/apputils-extension:themes"]["theme"],
             "JupyterLab Light"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn build_jupyter_lite_json_body_controls_agent_bridge_flag() {
+        let base = unique_temp_dir("agent-bridge-flag");
+        let jl_dir = base.join("jupyterlite");
+        let data_dir = base.join("data");
+        let nb_dir = data_dir.join("notebooks");
+        fs::create_dir_all(&jl_dir).unwrap();
+        fs::create_dir_all(&nb_dir).unwrap();
+
+        let paths = RuntimePaths {
+            jupyterlite_dir: jl_dir,
+            data_dir,
+            notebooks_dir: nb_dir,
+            data_dir_source: DataDirSource::EnvVar,
+            migration_report: None,
+            startup_warnings: Vec::new(),
+        };
+
+        let base_json = serde_json::json!({
+            "jupyter-config-data": {
+                "appName": "JupyterLite"
+            }
+        })
+        .to_string();
+
+        let off_out: Value = serde_json::from_str(
+            &build_jupyter_lite_json_body(&base_json, &paths, false).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            off_out["jupyter-config-data"]
+                .get("jboxAgentBridge")
+                .is_none(),
+            "jboxAgentBridge should be absent when enable_agent_bridge is false"
+        );
+
+        let on_out: Value = serde_json::from_str(
+            &build_jupyter_lite_json_body(&base_json, &paths, true).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            on_out["jupyter-config-data"]["jboxAgentBridge"],
+            Value::Bool(true)
         );
 
         let _ = fs::remove_dir_all(&base);
