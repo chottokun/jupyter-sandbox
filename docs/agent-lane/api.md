@@ -161,6 +161,8 @@ jbox-agent jobs gc     [--max-age-hours 24.0]
 
 公式 `mcp` SDK（`FastMCP`）により stdio トランスポートで非常駐 MCP サーバを起動します。
 
+クライアント別の登録方法・ジョブ契約の実用面・運用上の注意は [mcp-guide.md](./mcp-guide.md) を参照してください。
+
 ```bash
 uv run --project tools/agent-runner jbox-agent mcp [--workers N]
 ```
