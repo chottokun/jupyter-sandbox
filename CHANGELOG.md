@@ -1,5 +1,52 @@
 # Changelog
 
+## [3.1.0](https://github.com/chottokun/jupyter-sandbox/compare/v3.0.0...v3.1.0) (2026-12-06)
+
+
+### Features
+
+* add agent bridge extension and preload completion signal (agent lane phase 1) ([a57fd6c](https://github.com/chottokun/jupyter-sandbox/commit/a57fd6c39fa941830ac2cda6c914b5937f22e408))
+* add headless agent runner CLI with session support (agent lane phase 1) ([328a07b](https://github.com/chottokun/jupyter-sandbox/commit/328a07bb4fe9bf2352b132a17e39edc799debf23))
+* add MCP stdio wrapper and job queue with workers concurrency control (agent lane phase 2) ([96fda7d](https://github.com/chottokun/jupyter-sandbox/commit/96fda7de9b2e5e5f4668e41c5ad3130dadeb5225))
+* add per-cell kernel stdout/stderr caps and EJS_NO_SEED (agent lane phase 0) ([4c6dbbc](https://github.com/chottokun/jupyter-sandbox/commit/4c6dbbcc1c283c04cd49b8279227dd7849ddda7b))
+* agent lane phase 0 - kernel stdout/stderr caps and seed suppression ([94f8a18](https://github.com/chottokun/jupyter-sandbox/commit/94f8a18194243faea8b5a63e9d692a75a7a230ae))
+* agent lane phase 1 - headless runner CLI, agent bridge, and docs ([11bee6e](https://github.com/chottokun/jupyter-sandbox/commit/11bee6ebf01b5698ae199ba423df9d4b1da36a22))
+* agent lane phase 2 — MCP stdio wrapper and job queue (workers concurrency control) ([ad80933](https://github.com/chottokun/jupyter-sandbox/commit/ad80933ca0c5defe176063f926f5b332ef866ff9))
+
+
+### Bug Fixes
+
+* **agent-runner,drive:** validate notebook JSON early and preserve binary DriveFS sync ([3cb0a59](https://github.com/chottokun/jupyter-sandbox/commit/3cb0a59abb31912ce73b3ad0f6099e82854f4b09))
+* **agent-runner:** normalize staged kernelspec and retry bridge wait after reload ([6d53ea0](https://github.com/chottokun/jupyter-sandbox/commit/6d53ea0c96d15266a19ed4cc56f383318ac61de0))
+* **agent-runner:** normalize staged kernelspec and retry bridge wait after reload ([4e4c32b](https://github.com/chottokun/jupyter-sandbox/commit/4e4c32b59e12308f6807bc5b14201c43379e0b67))
+* **agent-runner:** validate notebook JSON early and preserve binary files in DriveFS sync ([d471156](https://github.com/chottokun/jupyter-sandbox/commit/d4711564e7f59bce635b996ff0f0a299cbe1eb99))
+
+
+### Dependencies & Build
+
+* **deps:** bump dompurify from 3.4.17 to 3.5.1 ([5217aae](https://github.com/chottokun/jupyter-sandbox/commit/5217aae2d04ed72c00352f3311d4329fbfa6b5a7))
+* **deps:** bump filelock from 4.2.1 to 4.3.0 ([7b4f99e](https://github.com/chottokun/jupyter-sandbox/commit/7b4f99ec8823aad8e33ea0b48e1816b177fa5855))
+
+
+### Documentation
+
+* add agent lane API reference and agent guide ([383930c](https://github.com/chottokun/jupyter-sandbox/commit/383930c1d094e891089b43cdbafd0828053cce41))
+* add agent lane architecture design ([f908235](https://github.com/chottokun/jupyter-sandbox/commit/f90823561a273a805af15ec3fd71f25dcbb3d526))
+* add agent lane to README documentation index ([a4bb289](https://github.com/chottokun/jupyter-sandbox/commit/a4bb289a86feca8b194fe5e5e4c998a3c70a8514))
+* add agent lane to README.en documentation index ([6f0e8ba](https://github.com/chottokun/jupyter-sandbox/commit/6f0e8ba5afe6ed90c8be3c6e240f22fc3c5d58af))
+* **agent-lane:** add MCP client guide ([fca4b9f](https://github.com/chottokun/jupyter-sandbox/commit/fca4b9f8ad01a6f8d4a94c4f7d2aabaf524dc22d))
+* **agent-lane:** fix documentation review findings ([d17e8b5](https://github.com/chottokun/jupyter-sandbox/commit/d17e8b5149dac76544d3e187b435a77c738e3219))
+* **agent-lane:** fix documentation review findings ([73501fa](https://github.com/chottokun/jupyter-sandbox/commit/73501facd3f47a4ec18f216ca18ca98a31f3ffff))
+* **agent-lane:** link MCP guide from agent guide ([566a383](https://github.com/chottokun/jupyter-sandbox/commit/566a3837a67e64eadeebe1db728c37f1f4c82ee1))
+* **agent-lane:** link MCP guide from API reference ([acf8ae4](https://github.com/chottokun/jupyter-sandbox/commit/acf8ae4a4a8f5816acde0c77daef588f7fdc9a40))
+* **agent-lane:** mark agy MCP client as verified end-to-end ([dcf538f](https://github.com/chottokun/jupyter-sandbox/commit/dcf538f5b837a35d7e9d086828b6910d65287eb4))
+* **agent-lane:** MCP クライアント利用ガイドを追加 ([6b3554a](https://github.com/chottokun/jupyter-sandbox/commit/6b3554a86f1f68fb86124cdcc0ca1bb24f43555c))
+* **agent-runner:** link MCP guide from README ([883fab6](https://github.com/chottokun/jupyter-sandbox/commit/883fab6a9c094100bb493a8df3c4dfc8b877885f))
+* approve agent lane design; add CLI cell sessions, correction use case, docs deliverables ([89e8d2a](https://github.com/chottokun/jupyter-sandbox/commit/89e8d2acb160fe4f08616d75da755bffa64f8f1f))
+* update repository links to jupyter-sandbox ([872a755](https://github.com/chottokun/jupyter-sandbox/commit/872a755e9e38462f5e09ff709cdf3b90ad7c710d))
+* update repository links to jupyter-sandbox ([9a99baa](https://github.com/chottokun/jupyter-sandbox/commit/9a99baadf536cb5004614bd9c3f26b4245235438))
+* update repository links to jupyter-sandbox ([aa8e4f9](https://github.com/chottokun/jupyter-sandbox/commit/aa8e4f9b6173401c6bd5a95c1248e7ee99e40c08))
+
 ## [3.0.0](https://github.com/chottokun/jupyter-sandbox/compare/v2.1.0...v3.0.0) (2026-12-05)
 
 
