@@ -241,3 +241,65 @@ def publish_artifacts(
             dst = non_destructive_copy(fpath, publish_dir, run_id)
             published.append(str(dst))
     return published
+
+
+def finalize_workspace_files(
+    notebooks_dir: Path,
+    staged_nb_rel: str,
+    notebook_name: str,
+    before_snap: dict[str, dict[str, Any]],
+    artifacts_dir: Path,
+    run_or_session_id: str,
+    publish_to: Path | None = None,
+    allow_publish: bool = True,
+) -> dict[str, Any]:
+    """実行済み .ipynb の第2層キャップ適用・スナップショット差分収集・非破壊 publish を共通実行する。"""
+    from .outputs import enforce_notebook_caps
+
+    warnings: list[str] = []
+    staged_nb_file = notebooks_dir / staged_nb_rel
+    executed_dir = artifacts_dir / "executed"
+    executed_dir.mkdir(parents=True, exist_ok=True)
+    executed_dest = executed_dir / notebook_name
+
+    executed_path: str | None = None
+    executed_sha256: str | None = None
+    nb_major = 4
+    nb_minor = 5
+
+    if staged_nb_file.is_file():
+        nb_json = json.loads(staged_nb_file.read_text(encoding="utf-8"))
+        nb_major = int(nb_json.get("nbformat", 4))
+        nb_minor = int(nb_json.get("nbformat_minor", 5))
+        capped_nb, nb_warnings = enforce_notebook_caps(nb_json)
+        for nw in nb_warnings:
+            warnings.append(f"notebook cap ({nw['reason']}) on cell {nw['cell_index']}")
+        executed_dest.write_text(json.dumps(capped_nb, ensure_ascii=False, indent=2), encoding="utf-8")
+        executed_path = str(executed_dest.resolve())
+        executed_sha256 = sha256_file(executed_dest)
+
+    after_snap = snapshot_directory(notebooks_dir)
+    generated_artifacts, diff_warnings = compute_snapshot_diff(
+        before_snap, after_snap, notebooks_dir, artifacts_dir / "files", staged_nb_rel
+    )
+    warnings.extend(diff_warnings)
+
+    published_paths: list[str] = []
+    if publish_to is not None and allow_publish:
+        gen_files = [artifacts_dir / "files" / a["relative_path"] for a in generated_artifacts]
+        published_paths = publish_artifacts(
+            executed_dest if executed_dest.is_file() else None,
+            gen_files,
+            publish_to,
+            run_or_session_id,
+        )
+
+    return {
+        "executed_path": executed_path,
+        "executed_sha256": executed_sha256,
+        "nbformat": nb_major,
+        "nbformat_minor": nb_minor,
+        "artifacts": generated_artifacts,
+        "published_paths": published_paths,
+        "warnings": warnings,
+    }

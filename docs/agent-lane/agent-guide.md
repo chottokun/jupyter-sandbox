@@ -39,7 +39,7 @@
 |---|---:|---|---|
 | `succeeded` | `0` | 全セル正常完了 | `artifacts` と `executed_path` を回収して完了報告。`policy_audit.blocked_requests_count == 0` も確認する。 |
 | `cell_error` | `10` | Python セルで例外発生 | `cells[]` から `status == "error"` のセルを探し、`error.ename`・`error.evalue`・`error.traceback_clean` を読んでコードを修正し再実行する。 |
-| `timeout` | `11` | 全体またはセルの制限時間超過 | 無限ループや過大な計算量を疑う。セルを分割するか処理量を減らし、必要なら `--cell-timeout` / `--timeout` を調整する。 |
+| `timeout` | `11` | 全体またはセルの制限時間超過 | `error_message` や `cells[]` の `status == "timeout"`（`error.ename == "CellTimeoutError"`）でタイムアウトしたセルを特定し（先行セルの出力は保持、タイムアウト時は `executed_path` は `null`）、無限ループや過大な計算量を修正する。必要なら `--cell-timeout` / `--timeout` を調整する。 |
 | `crash` | `12` | ブラウザまたはサーバの異常終了 | `error_message` を確認して切り分ける。`PlaywrightTimeoutError` を含む場合はブラウザ／ブリッジ起動時のブートストール（自動 1 回リロード再試行後もタイムアウト）であり、恒常的障害ではないため**再試行可**。それ以外（OOM 等）は**盲目的にリトライせず**、`<runs_root>/<run_id>/server.log`・`worker.log` を確認してコードを軽量化する。 |
 | `infra_error` | `13` | 入力パス不在・バイナリ未検出等 | **盲目的にリトライしない**。`error_message` を読み、入力ファイルパスや `JBOX_SERVER_BIN` / `EJS_JUPYTERLITE_DIR` の設定を修正する。 |
 | `cancelled` | `14` | `cancel` / `SIGTERM` / `Ctrl-C` によるキャンセル完了 | 意図したキャンセルであればそのまま終了する。未完了のタスクが必要であれば、競合やキュー状況を確認した上で再投入する。 |

@@ -22,12 +22,10 @@ from .config import (
     resolve_server_bin,
     resolve_socket_dir,
 )
-from .outputs import build_cell_result, enforce_notebook_caps
+from .outputs import build_cell_result
 from .sandbox import SandboxCore, make_run_id
 from .staging import (
-    compute_snapshot_diff,
-    publish_artifacts,
-    sha256_file,
+    finalize_workspace_files,
     snapshot_directory,
     stage_inputs,
     validate_notebook_file,
@@ -320,43 +318,26 @@ class SessionDaemon:
         with contextlib.suppress(Exception):
             await self.core.call_bridge("save", timeout_sec=30.0)
 
-        staged_nb = self.core.notebooks_dir / self.staged_nb_rel
-        executed_dir = self.artifacts_dir / "executed"
-        executed_dir.mkdir(parents=True, exist_ok=True)
-        executed_dest = executed_dir / self.notebook_path.name
-        executed_sha256: str | None = None
-        if staged_nb.is_file():
-            nb_json = json.loads(staged_nb.read_text(encoding="utf-8"))
-            capped_nb, nb_warnings = enforce_notebook_caps(nb_json)
-            for nw in nb_warnings:
-                warnings.append(f"notebook cap ({nw['reason']}) on cell {nw['cell_index']}")
-            executed_dest.write_text(json.dumps(capped_nb, ensure_ascii=False, indent=2), encoding="utf-8")
-            executed_sha256 = sha256_file(executed_dest)
-
-        after_snap = snapshot_directory(self.core.notebooks_dir)
-        gen_artifacts, diff_warnings = compute_snapshot_diff(
-            self.before_snap, after_snap, self.core.notebooks_dir, self.artifacts_dir / "files", self.staged_nb_rel
+        fin = finalize_workspace_files(
+            notebooks_dir=self.core.notebooks_dir,
+            staged_nb_rel=self.staged_nb_rel,
+            notebook_name=self.notebook_path.name,
+            before_snap=self.before_snap,
+            artifacts_dir=self.artifacts_dir,
+            run_or_session_id=self.session_id,
+            publish_to=publish_to,
+            allow_publish=True,
         )
-        warnings.extend(diff_warnings)
-
-        published_paths: list[str] = []
-        if publish_to is not None:
-            gen_files = [self.artifacts_dir / "files" / a["relative_path"] for a in gen_artifacts]
-            published_paths = publish_artifacts(
-                executed_dest if executed_dest.is_file() else None,
-                gen_files,
-                publish_to,
-                self.session_id,
-            )
+        warnings.extend(fin["warnings"])
 
         summary = {
             "session_id": self.session_id,
             "status": reason,
             "artifacts_dir": str(self.artifacts_dir),
-            "executed_path": str(executed_dest) if executed_dest.is_file() else None,
-            "executed_sha256": executed_sha256,
-            "artifacts": gen_artifacts,
-            "published_paths": published_paths,
+            "executed_path": fin["executed_path"],
+            "executed_sha256": fin["executed_sha256"],
+            "artifacts": fin["artifacts"],
+            "published_paths": fin["published_paths"],
             "warnings": warnings,
             "policy_audit": self.core.policy_audit(),
         }
