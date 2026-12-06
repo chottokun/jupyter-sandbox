@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.2.0](https://github.com/chottokun/jupyter-sandbox/compare/v3.1.0...v3.2.0) (2026-12-06)
+
+
+### Features
+
+* **agent-runner:** add session cell timeout and kernel_hung handling ([ce14137](https://github.com/chottokun/jupyter-sandbox/commit/ce141376e58b8d0190094078742786ef21fa5f52))
+* **agent-runner:** add session cell timeout and kernel_hung handling ([254ef13](https://github.com/chottokun/jupyter-sandbox/commit/254ef13b0194960f9751172f93d24bef1aa6b9db))
+* **agent-runner:** per-cell timeout diagnostics + shared finalize logic ([5d10fe1](https://github.com/chottokun/jupyter-sandbox/commit/5d10fe1a95e18a15c348b3c2e320d34f709a0cba))
+* **agent-runner:** preserve per-cell timeout diagnostics and share finalize logic ([0e6a67d](https://github.com/chottokun/jupyter-sandbox/commit/0e6a67db301041b601756e8e0e4f048db3b2a2e3))
+* **agent-runner:** throttled auto-GC for jobs + session GC false-kill fix ([a189344](https://github.com/chottokun/jupyter-sandbox/commit/a189344515e40bd520005894890f34e86b21a314))
+* **agent-runner:** throttled auto-GC for jobs and fix session GC false-kill ([4a2df32](https://github.com/chottokun/jupyter-sandbox/commit/4a2df3243a01bc1acfdf967a850a7eff8a306b48))
+* gate agent bridge activation on the server side only ([1ba2255](https://github.com/chottokun/jupyter-sandbox/commit/1ba22552fe76cdfa3c22af3cc2fcb7d6aae88ece))
+* gate agent bridge activation on the server side only ([7e61e6b](https://github.com/chottokun/jupyter-sandbox/commit/7e61e6bfe5ca5b9af2c2eaee5efe070d2ebb1773))
+
 ## [3.1.0](https://github.com/chottokun/jupyter-sandbox/compare/v3.0.0...v3.1.0) (2026-12-06)
 
 
