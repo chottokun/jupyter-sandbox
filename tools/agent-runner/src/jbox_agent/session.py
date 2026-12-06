@@ -187,9 +187,13 @@ class SessionDaemon:
             method = req.get("method", "")
             params = req.get("params") or {}
 
-            async with self.lock:
-                self.last_activity = time.monotonic()
-                resp = await self._dispatch(method, params)
+            if method == "status":
+                touch_activity = bool(params.get("touch_activity", True))
+                resp = self._build_status_response(touch_activity=touch_activity)
+            else:
+                async with self.lock:
+                    self.last_activity = time.monotonic()
+                    resp = await self._dispatch(method, params)
 
             out = {"id": req_id, **resp}
             writer.write((json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8"))
@@ -204,23 +208,30 @@ class SessionDaemon:
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
 
-    async def _dispatch(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        assert self.core is not None
+    def _build_status_response(self, touch_activity: bool = True) -> dict[str, Any]:
+        now = time.monotonic()
+        if touch_activity:
+            self.last_activity = now
+        return {
+            "ok": True,
+            "result": {
+                "session_id": self.session_id,
+                "pid": os.getpid(),
+                "socket": str(self.socket_path),
+                "artifacts_dir": str(self.artifacts_dir),
+                "idle_elapsed_sec": round(now - self.last_activity, 2),
+                "total_elapsed_sec": round(now - self.started_monotonic, 2),
+                "server_alive": bool(self.core and self.core.is_server_alive()),
+            },
+        }
 
+    async def _dispatch(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "status":
-            now = time.monotonic()
-            return {
-                "ok": True,
-                "result": {
-                    "session_id": self.session_id,
-                    "pid": os.getpid(),
-                    "socket": str(self.socket_path),
-                    "artifacts_dir": str(self.artifacts_dir),
-                    "idle_elapsed_sec": round(now - self.last_activity, 2),
-                    "total_elapsed_sec": round(now - self.started_monotonic, 2),
-                    "server_alive": self.core.is_server_alive(),
-                },
-            }
+            return self._build_status_response(
+                touch_activity=bool(params.get("touch_activity", True))
+            )
+
+        assert self.core is not None
 
         if method == "get_cells":
             res = await self.core.call_bridge("getCells")
@@ -444,7 +455,12 @@ async def list_sessions() -> list[dict[str, Any]]:
     for meta_file in sorted(runs_root.glob("*/session.json")):
         try:
             meta = json.loads(meta_file.read_text(encoding="utf-8"))
-            resp = await _send_uds_request(meta["socket"], "status", timeout_sec=2.0)
+            resp = await _send_uds_request(
+                meta["socket"],
+                "status",
+                params={"touch_activity": False},
+                timeout_sec=2.0,
+            )
             if resp.get("ok"):
                 alive.append({**meta, "live_status": resp["result"]})
         except Exception:
@@ -473,11 +489,27 @@ async def gc_sessions(max_age_hours: float = 24.0) -> dict[str, Any]:
         except Exception:
             continue
         is_alive = False
-        try:
-            resp = await _send_uds_request(meta["socket"], "status", timeout_sec=1.5)
-            is_alive = bool(resp.get("ok"))
-        except Exception:
-            is_alive = False
+        for attempt in range(2):
+            try:
+                resp = await _send_uds_request(
+                    meta["socket"],
+                    "status",
+                    params={"touch_activity": False},
+                    timeout_sec=2.0,
+                )
+                is_alive = bool(resp.get("ok"))
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                is_alive = False
+                break
+            except asyncio.TimeoutError:
+                is_alive = False
+                if attempt == 0:
+                    continue
+                break
+            except Exception:
+                is_alive = False
+                break
 
         if not is_alive:
             pid = meta.get("pid")

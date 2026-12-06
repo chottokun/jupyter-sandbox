@@ -17,7 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from jbox_agent import config, jobs
+from jbox_agent import config, jobs, session
 from jbox_agent.artifacts import read_artifact
 from jbox_agent.cli import main as cli_main
 from jbox_agent.mcp_server import (
@@ -598,3 +598,257 @@ def test_submit_job_rejects_invalid_notebook_json(tmp_path: Path, monkeypatch) -
     job2 = jobs.submit_job(notebook_path=nb_not_nb, spawn_worker=False)
     assert job2["status"] == "infra_error"
     assert "'cells' must be a list" in job2["error_message"]
+
+
+def test_session_status_unlocked_and_touch_activity_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """self.lock 保持中でも status が即応答し、gc_sessions が誤殺せず、touch_activity 契約を守ること。"""
+    runs_root, nb = _setup_fake_env(tmp_path, monkeypatch)
+    sess_id = "sess_locked_01"
+    sdir = runs_root / sess_id
+    sdir.mkdir(parents=True, exist_ok=True)
+    sock_path = tmp_path / "sess_locked_01.sock"
+
+    meta = {
+        "session_id": sess_id,
+        "pid": 99999999,
+        "socket": str(sock_path),
+        "artifacts_dir": str(sdir / "artifacts"),
+    }
+    (sdir / "session.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    daemon = session.SessionDaemon(
+        session_id=sess_id,
+        notebook_path=nb,
+        input_files=[],
+        browser_name="webkit",
+        idle_ttl=60.0,
+        absolute_ttl=300.0,
+        socket_path=sock_path,
+    )
+    daemon.last_activity = daemon.started_monotonic - 10.0
+    initial_activity = daemon.last_activity
+
+    killpg_calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(session.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
+
+    async def _run() -> None:
+        server = await asyncio.start_unix_server(daemon._handle_client, path=str(sock_path))
+        try:
+            async with daemon.lock:
+                # 1. touch_activity=False では last_activity が更新されない
+                resp_probe = await session._send_uds_request(
+                    str(sock_path),
+                    "status",
+                    params={"touch_activity": False},
+                    timeout_sec=1.0,
+                )
+                assert resp_probe["ok"] is True
+                assert resp_probe["result"]["server_alive"] is False
+                assert daemon.last_activity == initial_activity
+                assert resp_probe["result"]["idle_elapsed_sec"] >= 9.0
+
+                # 2. gc_sessions() はロック中でも誤殺せず、last_activity も更新しない
+                gc_res = await gc_sessions(max_age_hours=24.0)
+                assert sess_id not in gc_res["cleaned_sessions"]
+                assert killpg_calls == []
+                assert (sdir / "session.json").is_file()
+                assert daemon.last_activity == initial_activity
+
+                # 3. 既定の status 呼び出しは last_activity を更新する
+                resp_default = await session._send_uds_request(
+                    str(sock_path), "status", timeout_sec=1.0
+                )
+                assert resp_default["ok"] is True
+                assert daemon.last_activity > initial_activity
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(_run())
+
+
+def test_gc_sessions_no_retry_on_dead_socket_and_retries_once_on_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """死亡ソケットはリトライせず即回収し、タイムアウト時は 1 回リトライ後に回収すること。"""
+    runs_root, _ = _setup_fake_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(session.os, "getpgid", lambda pid: pid)
+    killpg_calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(session.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
+
+    # (A) ソケット不在 (FileNotFoundError) と接続拒否 (ConnectionRefusedError) は各 1 回で即回収
+    s_missing = runs_root / "sess_missing"
+    s_missing.mkdir(parents=True, exist_ok=True)
+    missing_sock = tmp_path / "missing.sock"
+    (s_missing / "session.json").write_text(
+        json.dumps({"session_id": "sess_missing", "pid": 11111, "socket": str(missing_sock)}),
+        encoding="utf-8",
+    )
+
+    s_refused = runs_root / "sess_refused"
+    s_refused.mkdir(parents=True, exist_ok=True)
+    refused_sock = tmp_path / "refused.sock"
+    (s_refused / "session.json").write_text(
+        json.dumps({"session_id": "sess_refused", "pid": 22222, "socket": str(refused_sock)}),
+        encoding="utf-8",
+    )
+
+    # (B) タイムアウトする擬似 UDS サーバ
+    s_hung = runs_root / "sess_hung"
+    s_hung.mkdir(parents=True, exist_ok=True)
+    hung_sock = tmp_path / "hung.sock"
+    (s_hung / "session.json").write_text(
+        json.dumps({"session_id": "sess_hung", "pid": 33333, "socket": str(hung_sock)}),
+        encoding="utf-8",
+    )
+
+    calls_by_sock: dict[str, int] = {}
+    orig_send = session._send_uds_request
+
+    async def _wrapped_send(
+        socket_path: str,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout_sec: float = 120.0,
+    ) -> dict[str, Any]:
+        calls_by_sock[socket_path] = calls_by_sock.get(socket_path, 0) + 1
+        if socket_path == str(refused_sock):
+            raise ConnectionRefusedError("refused")
+        if socket_path == str(hung_sock):
+            # 短縮タイムアウトで実際の無応答 UDS サーバをタイムアウトさせる
+            return await orig_send(socket_path, method, params=params, timeout_sec=0.05)
+        return await orig_send(socket_path, method, params=params, timeout_sec=timeout_sec)
+
+    monkeypatch.setattr(session, "_send_uds_request", _wrapped_send)
+
+    async def _hung_handler(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            await reader.readline()
+            await asyncio.sleep(2.0)
+        finally:
+            writer.close()
+
+    async def _run() -> None:
+        hung_server = await asyncio.start_unix_server(_hung_handler, path=str(hung_sock))
+        try:
+            gc_res = await gc_sessions(max_age_hours=24.0)
+        finally:
+            hung_server.close()
+            await hung_server.wait_closed()
+
+        assert set(gc_res["cleaned_sessions"]) == {"sess_missing", "sess_refused", "sess_hung"}
+        assert calls_by_sock[str(missing_sock)] == 1
+        assert calls_by_sock[str(refused_sock)] == 1
+        assert calls_by_sock[str(hung_sock)] == 2
+        assert not (s_missing / "session.json").is_file()
+        assert not (s_refused / "session.json").is_file()
+        assert not (s_hung / "session.json").is_file()
+
+    asyncio.run(_run())
+
+
+def _create_expired_terminal_job_dir(runs_root: Path, job_id: str, age_hours: float = 48.0) -> Path:
+    jdir = runs_root / job_id
+    jdir.mkdir(parents=True, exist_ok=True)
+    (jdir / "job.json").write_text(
+        json.dumps({"job_id": job_id, "status": "succeeded"}),
+        encoding="utf-8",
+    )
+    old_time = time.time() - age_hours * 3600.0
+    os.utime(jdir, (old_time, old_time))
+    return jdir
+
+
+def test_submit_job_auto_gc_reclaims_expired_and_throttles_within_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """submit_job 経由で期限切れ終端ジョブが自動回収され、1時間以内の2回目はスキップされること。"""
+    runs_root, nb = _setup_fake_env(tmp_path, monkeypatch)
+    expired_1 = _create_expired_terminal_job_dir(runs_root, "run_expired_1")
+
+    jobs.submit_job(nb, spawn_worker=False, runs_root=runs_root)
+    assert not expired_1.exists()
+
+    last_gc = config.resolve_slots_dir(runs_root) / "last_gc"
+    assert last_gc.is_file()
+    assert last_gc.stat().st_size > 0
+
+    # 1 時間以内の 2 回目の submit_job ではスキップされる
+    expired_2 = _create_expired_terminal_job_dir(runs_root, "run_expired_2")
+    jobs.submit_job(nb, spawn_worker=False, runs_root=runs_root)
+    assert expired_2.exists()
+
+
+def test_maybe_auto_gc_skips_when_last_gc_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """last_gc に別オープン記述子が LOCK_EX を保持している場合はブロックせずスキップされること。"""
+    runs_root, nb = _setup_fake_env(tmp_path, monkeypatch)
+    expired = _create_expired_terminal_job_dir(runs_root, "run_locked_skip")
+    slots_dir = config.resolve_slots_dir(runs_root)
+    slots_dir.mkdir(parents=True, exist_ok=True)
+    last_gc = slots_dir / "last_gc"
+
+    with last_gc.open("a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            ran = jobs.maybe_auto_gc_jobs(runs_root=runs_root)
+            assert ran is False
+            assert expired.exists()
+            # submit_job もブロックせずに完了する
+            job = jobs.submit_job(nb, spawn_worker=False, runs_root=runs_root)
+            assert job["status"] == "queued"
+            assert expired.exists()
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
+def test_auto_gc_env_controls_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """JBOX_AUTO_GC と JBOX_GC_MAX_AGE_HOURS の有効値・無効値・フォールバックを検証する。"""
+    runs_root, nb = _setup_fake_env(tmp_path, monkeypatch)
+    expired = _create_expired_terminal_job_dir(runs_root, "run_env_test", age_hours=48.0)
+
+    # JBOX_AUTO_GC=0/false/no/off で抑止
+    for disabled_val in ("0", "false", "no", "off", "FALSE"):
+        monkeypatch.setenv("JBOX_AUTO_GC", disabled_val)
+        assert config.resolve_auto_gc_enabled() is False
+        assert jobs.maybe_auto_gc_jobs(runs_root=runs_root) is False
+        assert expired.exists()
+
+    monkeypatch.delenv("JBOX_AUTO_GC", raising=False)
+    assert config.resolve_auto_gc_enabled() is True
+
+    # JBOX_GC_MAX_AGE_HOURS の不正値は 24.0 にフォールバック
+    for bad_val in ("abc", "-1", "-0.5", "nan", "inf", "-inf"):
+        monkeypatch.setenv("JBOX_GC_MAX_AGE_HOURS", bad_val)
+        assert config.resolve_gc_max_age_hours() == 24.0
+
+    # 有効値 (例: 72.0) なら 48h のジョブは残る
+    monkeypatch.setenv("JBOX_GC_MAX_AGE_HOURS", "72.0")
+    assert config.resolve_gc_max_age_hours() == 72.0
+    jobs.submit_job(nb, spawn_worker=False, runs_root=runs_root)
+    assert expired.exists()
+
+
+def test_auto_gc_failure_does_not_break_submit_job_or_pollute_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """gc_jobs が例外を送出しても submit_job が正常終了し、stdout が汚れないこと。"""
+    runs_root, nb = _setup_fake_env(tmp_path, monkeypatch)
+
+    def _boom(*args: Any, **kwargs: Any) -> dict[str, list[str]]:
+        raise RuntimeError("simulated gc failure")
+
+    monkeypatch.setattr(jobs, "gc_jobs", _boom)
+
+    job = jobs.submit_job(nb, spawn_worker=False, runs_root=runs_root)
+    assert job["status"] == "queued"
+
+    captured = capsys.readouterr()
+    assert captured.out == ""

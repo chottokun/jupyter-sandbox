@@ -20,10 +20,13 @@ from pathlib import Path
 from typing import Any
 
 from .config import (
+    AUTO_GC_INTERVAL_SEC,
     DEFAULT_WORKERS,
     JOB_POLL_INTERVAL_SEC,
     MAX_QUEUE_SIZE,
     WORKER_SPAWN_GRACE_SEC,
+    resolve_auto_gc_enabled,
+    resolve_gc_max_age_hours,
     resolve_jupyterlite_dir,
     resolve_runs_root,
     resolve_server_bin,
@@ -364,6 +367,7 @@ def submit_job(
     effective_workers, _ = resolve_workers(workers)
     root = runs_root if runs_root is not None else resolve_runs_root()
     root.mkdir(parents=True, exist_ok=True)
+    maybe_auto_gc_jobs(root)
 
     all_jobs = reconcile_all_jobs(root)
     active_count = sum(1 for j in all_jobs if j.get("status") in ACTIVE_JOB_STATUSES)
@@ -608,6 +612,59 @@ async def wait_for_job(
         if deadline is not None:
             sleep_for = min(sleep_for, max(0.01, deadline - time.monotonic()))
         await asyncio.sleep(sleep_for)
+
+
+def _is_gc_fresh(last_gc_path: Path, now: float, interval_sec: float) -> bool:
+    """last_gc が存在し、サイズ > 0 で、経過時間 < interval_sec の場合 True。"""
+    try:
+        st = last_gc_path.stat()
+    except OSError:
+        return False
+    return st.st_size > 0 and (now - st.st_mtime) < interval_sec
+
+
+def maybe_auto_gc_jobs(
+    runs_root: Path | None = None,
+    interval_sec: float = AUTO_GC_INTERVAL_SEC,
+) -> bool:
+    """前回から interval_sec 経過していれば非ブロッキング flock で gc_jobs() を実行する。"""
+    try:
+        if not resolve_auto_gc_enabled():
+            return False
+
+        root = runs_root if runs_root is not None else resolve_runs_root()
+        slots_dir = resolve_slots_dir(root)
+        last_gc_path = slots_dir / "last_gc"
+
+        now = time.time()
+        if _is_gc_fresh(last_gc_path, now, interval_sec):
+            return False
+
+        slots_dir.mkdir(parents=True, exist_ok=True)
+        with last_gc_path.open("a+", encoding="utf-8") as lf:
+            try:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+
+            try:
+                now = time.time()
+                if _is_gc_fresh(last_gc_path, now, interval_sec):
+                    return False
+
+                max_age_hours = resolve_gc_max_age_hours()
+                gc_jobs(max_age_hours=max_age_hours, runs_root=root)
+
+                lf.seek(0)
+                lf.truncate()
+                lf.write(f"{utc_iso()}\n")
+                lf.flush()
+                return True
+            finally:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    except Exception:
+        return False
 
 
 def gc_jobs(
