@@ -238,7 +238,7 @@ uv run --project tools/agent-runner jbox-agent mcp [--workers N]
 | `error_message` | `string \| null`（任意） | `timeout` / `crash` / `infra_error` / `cancelled` 時の詳細メッセージ（通常 `run` の正常時は省略、ただしワーカー回収等で生成される最小 `RunResult` では `null` 値を含めて出力） |
 | `timing` | `object` | `{started_at, finished_at, preload_ms, execution_ms, sync_ms, total_ms}` |
 | `environment` | `object` | `{pyodide_version, preloaded_pyodide_packages, preloaded_piplite_packages, browser_engine}` |
-| `notebook` | `object` | `{input_path, executed_path, executed_sha256, nbformat, nbformat_minor}`。`executed_path` は実行済み `.ipynb` の**絶対パス**（未生成時は `null`） |
+| `notebook` | `object` | `{input_path, executed_path, executed_sha256, nbformat, nbformat_minor}`。`executed_path` は実行済み `.ipynb` の**絶対パス**（未生成時および `timeout` 時は `null`） |
 | `summary` | `object` | `{total_cells, code_cells, executed_cells, failed_cells, generated_files_count, any_output_truncated}` |
 | `cells` | `array` | コードセルごとの実行結果（後述） |
 | `artifacts` | `array` | スナップショット差分で検出された生成・変更ファイル一覧（後述） |
@@ -254,13 +254,14 @@ uv run --project tools/agent-runner jbox-agent mcp [--workers N]
 | `cell_id` | `string` | セル ID |
 | `cell_type` | `string` | `"code"` |
 | `execution_count` | `integer \| null` | IPython の実行番号（`skipped` 時は `null`） |
-| `status` | `string` | `"ok" \| "error" \| "skipped"` |
+| `status` | `string` | `"ok" \| "error" \| "timeout" \| "skipped"` |
 | `duration_ms` | `integer` | セル実行時間（ms） |
 | `stdout` / `stderr` | `object` | `{text, bytes_total, bytes_returned, truncated, truncation_layer, full_artifact_ref}`。`truncation_layer` は `null \| "kernel" \| "api"`。`full_artifact_ref` は論理パス（`"artifacts/logs/cell_XX_{stdout\|stderr}.txt"`） |
 | `rich_outputs` | `array` | `[{output_type, mime_types, text_plain, artifact_refs, size_bytes, truncated}]`。`artifact_refs` は MIME タイプをキーとするオブジェクト（例: `{"image/png": "artifacts/outputs/cell_01_out_00.png"}`） |
 | `error` | `object \| null` | `{ename, evalue, traceback_raw, traceback_clean}` |
 
 - **`error.ename` の正規化**: Pyodide カーネルが返す `"<class ZeroDivisionError>"` や `"<class 'pkg.MyError'>"` 形式から内側のクラス名（例: `"ZeroDivisionError"`, `"pkg.MyError"`）を取り出して `ename` に格納します。元の表記は `traceback_raw`（行配列）に保持され、`traceback_clean` は ANSI エスケープシーケンス（`\x1b[...`）を除去した単一文字列です。
+- **セル単位タイムアウト時（`status == "timeout"`）**: `--cell-timeout` 超過時は該当セルが `status: "timeout"`・`error.ename: "CellTimeoutError"` として記録され、後続のコードセルは `status: "skipped"` になります（先行セルの `stdout` / `rich_outputs` 等は保持されます）。また、タイムアウト時（全体・セル単位とも）はカーネルハング中の `syncNow` / `save` を回避するため `executed/*.ipynb` や差分ファイルは保存されず、`notebook.executed_path` は `null`、`artifacts` は `[]` となります。
 
 ### `artifacts[]` 要素
 

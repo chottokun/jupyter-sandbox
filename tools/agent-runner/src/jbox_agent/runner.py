@@ -20,12 +20,10 @@ from .config import (
     resolve_runs_root,
     resolve_server_bin,
 )
-from .outputs import build_cell_result, enforce_notebook_caps
+from .outputs import build_cell_result
 from .sandbox import SandboxCore, SandboxCrashError, SandboxInfraError, make_run_id, read_jupyterlite_environment
 from .staging import (
-    compute_snapshot_diff,
-    publish_artifacts,
-    sha256_file,
+    finalize_workspace_files,
     snapshot_directory,
     stage_inputs,
     validate_notebook_file,
@@ -208,6 +206,7 @@ async def run_notebook(
         remaining_budget = RUN_INLINE_STREAM_LIMIT_BYTES
         t_exec = time.monotonic()
         aborted_by_error = False
+        cell_timed_out = False
 
         for c in cells_meta:
             idx = c["index"]
@@ -216,7 +215,7 @@ async def run_notebook(
             if ctype != "code":
                 continue
 
-            if aborted_by_error:
+            if aborted_by_error or cell_timed_out:
                 cell_entry, remaining_budget = build_cell_result(
                     idx, cid, ctype, {"skipped": True, "outputs": []}, 0, artifacts_dir, remaining_budget
                 )
@@ -224,9 +223,33 @@ async def run_notebook(
                 continue
 
             t_cell = time.monotonic()
-            raw_cell_res = await core.call_bridge(
-                "runCell", idx, {"stopOnError": stop_on_error}, timeout_sec=cell_timeout_sec
-            )
+            try:
+                raw_cell_res = await core.call_bridge(
+                    "runCell", idx, {"stopOnError": stop_on_error}, timeout_sec=cell_timeout_sec
+                )
+            except asyncio.TimeoutError:
+                cell_ms = int((time.monotonic() - t_cell) * 1000)
+                executed_cells += 1
+                failed_cells += 1
+                status = "timeout"
+                cell_timed_out = True
+                error_message = f"Cell {idx} ({cid}) timed out after {cell_timeout_sec}s"
+                timeout_raw = {
+                    "outputs": [],
+                    "status": "error",
+                    "error": {
+                        "ename": "CellTimeoutError",
+                        "evalue": error_message,
+                        "traceback": [],
+                    },
+                }
+                cell_entry, remaining_budget = build_cell_result(
+                    idx, cid, ctype, timeout_raw, cell_ms, artifacts_dir, remaining_budget
+                )
+                cell_entry["status"] = "timeout"
+                cell_results.append(cell_entry)
+                continue
+
             cell_ms = int((time.monotonic() - t_cell) * 1000)
             if isinstance(raw_cell_res, dict) and "error" in raw_cell_res and "status" not in raw_cell_res:
                 raise SandboxCrashError(raw_cell_res["error"].get("evalue", "runCell bridge error"))
@@ -244,6 +267,8 @@ async def run_notebook(
                     aborted_by_error = True
 
         execution_ms = int((time.monotonic() - t_exec) * 1000)
+        if cell_timed_out:
+            return
 
         t_sync = time.monotonic()
         memfs_warnings = await core.check_memfs_warnings()
@@ -256,36 +281,23 @@ async def run_notebook(
             warnings.append(f"save warning: {save_res['error'].get('evalue')}")
         sync_ms = int((time.monotonic() - t_sync) * 1000)
 
-        # 実行済み .ipynb を第2層キャップ検査の上 artifacts/executed/ へ保存
-        staged_nb_file = core.notebooks_dir / staged_nb_rel
-        executed_dir = artifacts_dir / "executed"
-        executed_dir.mkdir(parents=True, exist_ok=True)
-        executed_dest = executed_dir / notebook_path.name
-        if staged_nb_file.is_file():
-            nb_json = json.loads(staged_nb_file.read_text(encoding="utf-8"))
-            nb_major = int(nb_json.get("nbformat", 4))
-            nb_minor = int(nb_json.get("nbformat_minor", 5))
-            capped_nb, nb_warnings = enforce_notebook_caps(nb_json)
-            for nw in nb_warnings:
-                warnings.append(f"notebook cap ({nw['reason']}) on cell {nw['cell_index']}")
-            executed_dest.write_text(json.dumps(capped_nb, ensure_ascii=False, indent=2), encoding="utf-8")
-            executed_rel_path = str(executed_dest.resolve())
-            executed_sha256 = sha256_file(executed_dest)
-
-        after_snap = snapshot_directory(core.notebooks_dir)
-        generated_artifacts, diff_warnings = compute_snapshot_diff(
-            before_snap, after_snap, core.notebooks_dir, artifacts_dir / "files", staged_nb_rel
+        fin = finalize_workspace_files(
+            notebooks_dir=core.notebooks_dir,
+            staged_nb_rel=staged_nb_rel,
+            notebook_name=notebook_path.name,
+            before_snap=before_snap,
+            artifacts_dir=artifacts_dir,
+            run_or_session_id=run_id,
+            publish_to=publish_to,
+            allow_publish=(status == "succeeded"),
         )
-        warnings.extend(diff_warnings)
-
-        if publish_to is not None and status == "succeeded":
-            gen_files = [artifacts_dir / "files" / a["relative_path"] for a in generated_artifacts]
-            published_paths = publish_artifacts(
-                executed_dest if executed_dest.is_file() else None,
-                gen_files,
-                publish_to,
-                run_id,
-            )
+        nb_major = fin["nbformat"]
+        nb_minor = fin["nbformat_minor"]
+        executed_rel_path = fin["executed_path"]
+        executed_sha256 = fin["executed_sha256"]
+        generated_artifacts = fin["artifacts"]
+        published_paths = fin["published_paths"]
+        warnings.extend(fin["warnings"])
 
     try:
         await asyncio.wait_for(_execute_flow(), timeout=timeout_sec)

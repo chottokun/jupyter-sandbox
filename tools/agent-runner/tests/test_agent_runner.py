@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 # tools/agent-runner/src を import パスへ追加
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -29,9 +33,11 @@ from jbox_agent.outputs import (
     normalize_ename,
     strip_ansi,
 )
+from jbox_agent.runner import run_notebook
 from jbox_agent.sandbox import SandboxCore, extract_csp_blocked_url
 from jbox_agent.staging import (
     compute_snapshot_diff,
+    finalize_workspace_files,
     non_destructive_copy,
     snapshot_directory,
     stage_inputs,
@@ -398,3 +404,151 @@ def test_run_notebook_and_session_reject_invalid_json(tmp_path: Path, monkeypatc
                 absolute_ttl=120.0,
             )
         )
+
+
+def test_per_cell_timeout_preserves_prior_cells_and_diagnoses_hung_cell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """セル単位タイムアウト発生時に、前セル出力・タイムアウトセル特定・後続スキップが RunResult に残ることを検証する。"""
+    runs_root = tmp_path / "runs"
+    monkeypatch.setenv("JBOX_RUNS_ROOT", str(runs_root))
+    srv = tmp_path / "srv"
+    srv.write_text("#!/bin/sh\n", encoding="utf-8")
+    srv.chmod(0o755)
+    monkeypatch.setenv("JBOX_SERVER_BIN", str(srv))
+    jl = tmp_path / "jl"
+    jl.mkdir()
+    monkeypatch.setenv("EJS_JUPYTERLITE_DIR", str(jl))
+
+    nb = tmp_path / "three_cells.ipynb"
+    nb.write_text(
+        json.dumps(
+            {
+                "nbformat": 4,
+                "nbformat_minor": 5,
+                "metadata": {},
+                "cells": [
+                    {"cell_type": "code", "id": "c0", "source": "print('step0 ok')", "metadata": {}, "outputs": []},
+                    {"cell_type": "code", "id": "c1", "source": "while True: pass", "metadata": {}, "outputs": []},
+                    {"cell_type": "code", "id": "c2", "source": "print('never')", "metadata": {}, "outputs": []},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    shutdown_called = False
+
+    async def _fake_start_server(self: SandboxCore, timeout_sec: float = 30.0) -> str:
+        self.server_url = "http://127.0.0.1:59998"
+        return self.server_url
+
+    async def _fake_start_browser(self: SandboxCore, timeout_sec: float = 60.0) -> None:
+        return None
+
+    async def _fake_call_bridge(
+        self: SandboxCore, method: str, *args: Any, timeout_sec: float | None = None
+    ) -> Any:
+        if method == "openNotebook":
+            return {"sessionId": "s1", "path": args[0]}
+        if method == "getCells":
+            return [
+                {"index": 0, "id": "c0", "type": "code", "source": "print('step0 ok')"},
+                {"index": 1, "id": "c1", "type": "code", "source": "while True: pass"},
+                {"index": 2, "id": "c2", "type": "code", "source": "print('never')"},
+            ]
+        if method == "runCell":
+            idx = args[0]
+            if idx == 0:
+                return {
+                    "index": 0,
+                    "executionCount": 1,
+                    "status": "ok",
+                    "outputs": [{"output_type": "stream", "name": "stdout", "text": "step0 ok\n"}],
+                }
+            if idx == 1:
+                await asyncio.sleep(0.01)
+                raise asyncio.TimeoutError()
+        raise AssertionError(f"Unexpected bridge call after cell timeout: {method}")
+
+    async def _fake_shutdown(self: SandboxCore) -> None:
+        nonlocal shutdown_called
+        shutdown_called = True
+
+    monkeypatch.setattr(SandboxCore, "start_server", _fake_start_server)
+    monkeypatch.setattr(SandboxCore, "start_browser", _fake_start_browser)
+    monkeypatch.setattr(SandboxCore, "call_bridge", _fake_call_bridge)
+    monkeypatch.setattr(SandboxCore, "shutdown", _fake_shutdown)
+
+    res = asyncio.run(run_notebook(nb, timeout_sec=10.0, cell_timeout_sec=0.1))
+
+    assert shutdown_called is True
+    assert res["status"] == "timeout"
+    assert "Cell 1 (c1)" in res["error_message"]
+    assert res["timing"]["execution_ms"] > 0
+    assert res["notebook"]["executed_path"] is None
+    assert res["summary"]["executed_cells"] == 2
+    assert res["summary"]["failed_cells"] == 1
+    assert len(res["cells"]) == 3
+    assert res["cells"][0]["status"] == "ok"
+    assert res["cells"][0]["stdout"]["text"] == "step0 ok\n"
+    assert res["cells"][1]["status"] == "timeout"
+    assert res["cells"][1]["error"]["ename"] == "CellTimeoutError"
+    assert res["cells"][2]["status"] == "skipped"
+
+
+def test_finalize_workspace_files_shared_caps_diff_and_publish(tmp_path: Path) -> None:
+    """共通化された finalize_workspace_files が第2層キャップ・差分収集・非破壊 publish を一貫実行する。"""
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    huge_b64 = "B" * (NOTEBOOK_SINGLE_OUTPUT_LIMIT_BYTES + 256)
+    nb = src_dir / "report.ipynb"
+    nb.write_text(
+        json.dumps(
+            {
+                "nbformat": 4,
+                "nbformat_minor": 5,
+                "metadata": {},
+                "cells": [
+                    {
+                        "cell_type": "code",
+                        "source": "",
+                        "metadata": {},
+                        "outputs": [
+                            {"output_type": "display_data", "data": {"image/png": huge_b64, "text/plain": "<Fig>"}}
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    notebooks_dir = tmp_path / "data" / "notebooks"
+    artifacts_dir = tmp_path / "artifacts"
+    pub_dir = tmp_path / "publish"
+    pub_dir.mkdir()
+    (pub_dir / "report.ipynb").write_text("existing-human-notebook", encoding="utf-8")
+
+    staged_rel, _ = stage_inputs(nb, [], notebooks_dir)
+    before = snapshot_directory(notebooks_dir)
+    (notebooks_dir / "summary.csv").write_text("k,v\na,1\n", encoding="utf-8")
+
+    fin = finalize_workspace_files(
+        notebooks_dir=notebooks_dir,
+        staged_nb_rel=staged_rel,
+        notebook_name=nb.name,
+        before_snap=before,
+        artifacts_dir=artifacts_dir,
+        run_or_session_id="run_test_01",
+        publish_to=pub_dir,
+        allow_publish=True,
+    )
+
+    assert fin["executed_path"] is not None
+    assert fin["executed_sha256"] is not None
+    assert any("notebook cap" in w for w in fin["warnings"])
+    assert len(fin["artifacts"]) == 1
+    assert fin["artifacts"][0]["relative_path"] == "summary.csv"
+    assert (pub_dir / "report.ipynb").read_text(encoding="utf-8") == "existing-human-notebook"
+    assert any(p.endswith("report.run_test_01.ipynb") for p in fin["published_paths"])
