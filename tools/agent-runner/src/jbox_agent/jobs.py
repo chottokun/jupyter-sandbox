@@ -32,6 +32,7 @@ from .config import (
 )
 from .runner import run_notebook, utc_iso
 from .sandbox import make_run_id, read_jupyterlite_environment
+from .staging import validate_notebook_file
 
 ACTIVE_JOB_STATUSES = frozenset({"queued", "running"})
 TERMINAL_JOB_STATUSES = frozenset(
@@ -383,10 +384,15 @@ def submit_job(
     if not nb_resolved.is_file():
         validation_error = f"Input notebook not found: {notebook_path}"
     else:
-        for orig, res_f in zip(input_files or [], resolved_inputs):
-            if not res_f.exists():
-                validation_error = f"Input file not found: {orig}"
-                break
+        try:
+            validate_notebook_file(nb_resolved)
+        except ValueError as exc:
+            validation_error = str(exc)
+        if validation_error is None:
+            for orig, res_f in zip(input_files or [], resolved_inputs):
+                if not res_f.exists():
+                    validation_error = f"Input file not found: {orig}"
+                    break
         if validation_error is None and resolve_server_bin() is None:
             validation_error = "Server binary not found (checked JBOX_SERVER_BIN, release target, PATH)"
         if validation_error is None and resolve_jupyterlite_dir() is None:
