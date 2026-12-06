@@ -5,10 +5,16 @@ Summary: JupyterSandbox Headless Agent Runner CLI
 Requires-Python: >=3.11
 Description-Content-Type: text/markdown
 Requires-Dist: playwright==1.64.0
+Requires-Dist: mcp<2,>=1.26
 
 # jbox-agent (`tools/agent-runner`)
 
 JupyterSandbox のヘッドレス実行・セル粒度セッション操作を行うエージェント向け CLI ツールです。
+
+## ドキュメント
+
+- [API リファレンス](../../docs/agent-lane/api.md) — コマンド仕様・終了コード・`RunResult` スキーマ・3 層キャップ・セッション契約
+- [エージェント向け利用ガイド](../../docs/agent-lane/agent-guide.md) — 自律ループ・訂正手順・アンチパターン・実践上の注意
 
 ## インストール / 実行方法
 

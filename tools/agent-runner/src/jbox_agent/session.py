@@ -459,12 +459,19 @@ async def list_sessions() -> list[dict[str, Any]]:
 
 
 async def gc_sessions(max_age_hours: float = 24.0) -> dict[str, Any]:
-    """応答しないセッション残骸と古い run/session ディレクトリを回収する。"""
+    """応答しないセッション残骸・死亡ジョブと古い run/session ディレクトリを回収する。"""
+    from .jobs import ACTIVE_JOB_STATUSES, gc_jobs
+
     runs_root = resolve_runs_root()
     cleaned_sessions: list[str] = []
+    cleaned_jobs: list[str] = []
     cleaned_dirs: list[str] = []
     if not runs_root.is_dir():
-        return {"cleaned_sessions": cleaned_sessions, "cleaned_dirs": cleaned_dirs}
+        return {
+            "cleaned_sessions": cleaned_sessions,
+            "cleaned_jobs": cleaned_jobs,
+            "cleaned_dirs": cleaned_dirs,
+        }
 
     for meta_file in sorted(runs_root.glob("*/session.json")):
         try:
@@ -491,12 +498,26 @@ async def gc_sessions(max_age_hours: float = 24.0) -> dict[str, Any]:
                 meta_file.unlink()
             cleaned_sessions.append(meta.get("session_id", meta_file.parent.name))
 
+    job_gc = gc_jobs(max_age_hours=max_age_hours, runs_root=runs_root)
+    cleaned_jobs.extend(job_gc["cleaned_jobs"])
+    cleaned_dirs.extend(job_gc["cleaned_dirs"])
+
     cutoff = time.time() - max_age_hours * 3600.0
     for entry in sorted(runs_root.iterdir()):
         if not entry.is_dir():
             continue
+        if entry.name.startswith("."):
+            continue
         if (entry / "session.json").is_file():
             continue
+        job_file = entry / "job.json"
+        if job_file.is_file():
+            try:
+                job_data = json.loads(job_file.read_text(encoding="utf-8"))
+                if job_data.get("status") in ACTIVE_JOB_STATUSES:
+                    continue
+            except Exception:
+                continue
         try:
             if entry.stat().st_mtime < cutoff:
                 shutil.rmtree(entry, ignore_errors=True)
@@ -504,7 +525,11 @@ async def gc_sessions(max_age_hours: float = 24.0) -> dict[str, Any]:
         except OSError:
             continue
 
-    return {"cleaned_sessions": cleaned_sessions, "cleaned_dirs": cleaned_dirs}
+    return {
+        "cleaned_sessions": cleaned_sessions,
+        "cleaned_jobs": cleaned_jobs,
+        "cleaned_dirs": cleaned_dirs,
+    }
 
 
 def _daemon_main() -> None:

@@ -9,8 +9,24 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .config import EXIT_INFRA_ERROR, STATUS_TO_EXIT_CODE
-from .runner import get_capabilities, run_notebook
+from .config import (
+    EXIT_CANCELLED,
+    EXIT_INFRA_ERROR,
+    EXIT_TIMEOUT,
+    STATUS_TO_EXIT_CODE,
+)
+from .jobs import (
+    TERMINAL_JOB_STATUSES,
+    cancel_job,
+    gc_jobs,
+    get_job_result,
+    get_job_status,
+    get_queue_stats,
+    list_jobs,
+    submit_job,
+    wait_for_job,
+)
+from .runner import get_capabilities
 from .session import (
     call_session_method,
     gc_sessions,
@@ -44,9 +60,38 @@ def build_parser() -> argparse.ArgumentParser:
     err_group.add_argument("--stop-on-error", dest="stop_on_error", action="store_true", default=True)
     err_group.add_argument("--continue-on-error", dest="stop_on_error", action="store_false")
     p_run.add_argument("--publish-to", type=Path, default=None, help="成功時の非破壊書き戻し先")
+    p_run.add_argument("--workers", type=int, default=None, help="同時実行上限（既定: JBOX_WORKERS または 1）")
+    p_run.add_argument("--detach", action="store_true", help="ジョブを投入して即座に job_id を返し終了する")
 
     # capabilities
-    sub.add_parser("capabilities", help="JupyterLite プリロード設定と既定上限を返す")
+    p_cap = sub.add_parser("capabilities", help="JupyterLite プリロード設定・既定上限・キュー状態を返す")
+    p_cap.add_argument("--workers", type=int, default=None, help="同時実行上限（既定: JBOX_WORKERS または 1）")
+
+    # jobs
+    p_jobs = sub.add_parser("jobs", help="バッチ実行ジョブの管理")
+    jobs_sub = p_jobs.add_subparsers(dest="jobs_cmd", required=True)
+
+    p_jlist = jobs_sub.add_parser("list", help="ジョブ一覧を返す")
+    p_jlist.add_argument("--status", type=str, default=None, help="状態で絞り込み")
+    p_jlist.add_argument("--limit", type=int, default=50, help="最大返却件数")
+
+    p_jstatus = jobs_sub.add_parser("status", help="ジョブ状態を取得する")
+    p_jstatus.add_argument("job_id")
+
+    p_jresult = jobs_sub.add_parser("result", help="ジョブ結果を取得する")
+    p_jresult.add_argument("job_id")
+    p_jresult.add_argument("--wait", action="store_true", help="完了まで待機する")
+    p_jresult.add_argument("--timeout", type=float, default=600.0, help="待機タイムアウト（秒）")
+
+    p_jcancel = jobs_sub.add_parser("cancel", help="ジョブをキャンセルする")
+    p_jcancel.add_argument("job_id")
+
+    p_jgc = jobs_sub.add_parser("gc", help="死亡ジョブと古いジョブディレクトリを回収する")
+    p_jgc.add_argument("--max-age-hours", type=float, default=24.0)
+
+    # mcp
+    p_mcp = sub.add_parser("mcp", help="stdio MCP サーバを起動する")
+    p_mcp.add_argument("--workers", type=int, default=None, help="同時実行上限（既定: JBOX_WORKERS または 1）")
 
     # session
     p_sess = sub.add_parser("session", help="セル粒度セッション操作")
@@ -106,12 +151,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "capabilities":
-        _print_json(get_capabilities())
-        return 0
+        try:
+            _print_json(get_capabilities(workers=args.workers))
+            return 0
+        except Exception as exc:
+            _print_json({"error": {"ename": type(exc).__name__, "evalue": str(exc)}})
+            return EXIT_INFRA_ERROR
 
     if args.command == "run":
-        result = asyncio.run(
-            run_notebook(
+        try:
+            job = submit_job(
                 notebook_path=args.notebook,
                 input_files=args.input_file,
                 out_dir=args.out,
@@ -120,16 +169,97 @@ def main(argv: list[str] | None = None) -> int:
                 browser_name=args.browser,
                 stop_on_error=args.stop_on_error,
                 publish_to=args.publish_to,
+                workers=args.workers,
             )
-        )
+        except Exception as exc:
+            _print_json({"error": {"ename": type(exc).__name__, "evalue": str(exc)}})
+            return EXIT_INFRA_ERROR
+
+        job_id = job["job_id"]
+        if args.detach:
+            st = get_job_status(job_id)
+            _print_json(
+                {
+                    "job_id": job_id,
+                    "run_id": job["run_id"],
+                    "status": st["status"],
+                    "queue_position": st["queue_position"],
+                    "workers_limit": job["workers_limit"],
+                    "artifacts_dir": job["artifacts_dir"],
+                    "result_path": job["result_path"],
+                    "error_message": job.get("error_message"),
+                }
+            )
+            return EXIT_INFRA_ERROR if st["status"] == "infra_error" else 0
+
+        if job["status"] not in TERMINAL_JOB_STATUSES:
+            st = get_job_status(job_id)
+            if st["status"] == "queued" and st["queue_position"] is not None:
+                sys.stderr.write(f"[jbox-agent] job_id={job_id} queued (position={st['queue_position']})\n")
+            try:
+                asyncio.run(wait_for_job(job_id))
+            except KeyboardInterrupt:
+                cancel_job(job_id)
+                try:
+                    asyncio.run(wait_for_job(job_id, timeout_sec=5.0))
+                except KeyboardInterrupt:
+                    pass
+                sys.stderr.write(f"[jbox-agent] job_id={job_id} cancelled\n")
+                return EXIT_CANCELLED
+
+        result = get_job_result(job_id)["result"]
         _print_json(result)
-        summary = result.get("summary", {})
+        summary = (result or {}).get("summary", {})
         sys.stderr.write(
-            f"[jbox-agent] run_id={result.get('run_id')} status={result.get('status')} "
+            f"[jbox-agent] run_id={(result or {}).get('run_id', job_id)} status={(result or {}).get('status')} "
             f"cells={summary.get('executed_cells', 0)}/{summary.get('code_cells', 0)} "
             f"failed={summary.get('failed_cells', 0)}\n"
         )
-        return STATUS_TO_EXIT_CODE.get(result.get("status", "infra_error"), EXIT_INFRA_ERROR)
+        return STATUS_TO_EXIT_CODE.get((result or {}).get("status", "infra_error"), EXIT_INFRA_ERROR)
+
+    if args.command == "jobs":
+        try:
+            jc = args.jobs_cmd
+            if jc == "list":
+                all_matched = list_jobs(status=args.status, limit=100000)
+                _print_json(
+                    {
+                        "jobs": all_matched[: max(0, args.limit)],
+                        "total_matched": len(all_matched),
+                        "queue": get_queue_stats(),
+                    }
+                )
+                return 0
+            if jc == "status":
+                _print_json(get_job_status(args.job_id))
+                return 0
+            if jc == "result":
+                if args.wait:
+                    asyncio.run(wait_for_job(args.job_id, timeout_sec=args.timeout))
+                res = get_job_result(args.job_id)
+                _print_json(res)
+                if args.wait and not res["ready"]:
+                    return EXIT_TIMEOUT
+                return 0
+            if jc == "cancel":
+                _print_json(cancel_job(args.job_id))
+                return 0
+            if jc == "gc":
+                _print_json(gc_jobs(max_age_hours=args.max_age_hours))
+                return 0
+        except Exception as exc:
+            _print_json({"error": {"ename": type(exc).__name__, "evalue": str(exc)}})
+            return EXIT_INFRA_ERROR
+
+    if args.command == "mcp":
+        try:
+            from .mcp_server import run_mcp_stdio
+
+            run_mcp_stdio(workers=args.workers)
+            return 0
+        except Exception as exc:
+            sys.stderr.write(f"[jbox-agent] mcp error: {exc}\n")
+            return EXIT_INFRA_ERROR
 
     if args.command == "session":
         try:

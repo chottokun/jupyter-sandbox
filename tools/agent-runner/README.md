@@ -18,6 +18,7 @@ uv run --project tools/agent-runner jbox-agent --help
 - `JBOX_SERVER_BIN`: Rust サーババイナリのパス（未指定時は `src-tauri/target/release/jupyter-sandbox` → PATH の `jupyter-sandbox`）
 - `EJS_JUPYTERLITE_DIR`: `jupyterlite/` ビルドディレクトリのパス（未指定時はリポジトリ直下の `jupyterlite/`）
 - `JBOX_RUNS_ROOT`: 隔離ワークスペースのルート（既定: `~/.cache/jupyter-sandbox-agent/runs`）
+- `JBOX_WORKERS`: バッチ実行の同時実行上限（既定: `1`、`1` 以上の整数）
 
 ## バッチ実行
 
@@ -37,7 +38,25 @@ jbox-agent run path/to/notebook.ipynb --input-file data.csv --browser webkit --t
 | `timeout` | `11` | 全体またはセルタイムアウト |
 | `crash` | `12` | ブラウザ・サーバのクラッシュ |
 | `infra_error` | `13` | 入力ファイル・バイナリ不足等の環境エラー |
+| `cancelled` | `14` | `cancel` / `SIGTERM` / `Ctrl-C` によるキャンセル完了 |
 | (引数エラー) | `2` | `argparse` による CLI 引数エラー |
+
+## ジョブ管理 (`jbox-agent jobs`)
+
+```bash
+jbox-agent run path/to/notebook.ipynb --detach --workers 1
+jbox-agent jobs list
+jbox-agent jobs status <job_id>
+jbox-agent jobs result <job_id> --wait --timeout 600
+jbox-agent jobs cancel <job_id>
+jbox-agent jobs gc --max-age-hours 24
+```
+
+## MCP (stdio) サーバ
+
+```bash
+uv run --project tools/agent-runner jbox-agent mcp [--workers N]
+```
 
 ## セッション操作
 
