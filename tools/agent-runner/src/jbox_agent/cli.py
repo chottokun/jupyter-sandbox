@@ -103,6 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--browser", choices=["webkit", "chromium"], default="webkit")
     p_start.add_argument("--idle-ttl", type=float, default=900.0)
     p_start.add_argument("--absolute-ttl", type=float, default=3600.0)
+    p_start.add_argument("--cell-timeout", type=float, default=60.0, help="セル単位タイムアウト（秒）")
 
     p_exec = sess_sub.add_parser("exec", help="任意 Python コードを実行する")
     p_exec.add_argument("session_id")
@@ -272,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
                         browser_name=args.browser,
                         idle_ttl=args.idle_ttl,
                         absolute_ttl=args.absolute_ttl,
+                        cell_timeout=args.cell_timeout,
                     )
                 )
                 _print_json(res)

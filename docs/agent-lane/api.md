@@ -121,6 +121,7 @@ jbox-agent capabilities [--workers N]
 jbox-agent session start <notebook> [--input-file INPUT_FILE ...]
                          [--browser {webkit,chromium}]
                          [--idle-ttl IDLE_TTL] [--absolute-ttl ABSOLUTE_TTL]
+                         [--cell-timeout CELL_TIMEOUT]
 ```
 | 引数 / オプション | 既定値 | 説明 |
 |---|---|---|
@@ -129,6 +130,7 @@ jbox-agent session start <notebook> [--input-file INPUT_FILE ...]
 | `--browser` | `webkit` | ヘッドレスブラウザエンジン |
 | `--idle-ttl` | `900.0`（15 分） | 最終リクエストからの無通信タイムアウト秒数 |
 | `--absolute-ttl` | `3600.0`（60 分） | セッション開始からの最大寿命秒数 |
+| `--cell-timeout` | `60.0` | セル単位タイムアウト秒数（正の有限数。`session.json` にも記録） |
 
 - 出力 JSON: `{"session_id": "...", "socket": "...", "artifacts_dir": "..."}`（デーモンの起動待ち上限は `120.0` 秒固定）
 
@@ -138,19 +140,19 @@ jbox-agent session start <notebook> [--input-file INPUT_FILE ...]
 |---|---|---|
 | `session get-cells <session_id>` | `session_id` | 現在のセル一覧 `[{index, id, type, source}]` を返す |
 | `session set-cell <session_id>` | `--index N`, (`--source STR` \| `--source-file PATH`) | 指定インデックスのセルソースを差し替え、`{index, id, type, source}` を返す |
-| `session run-cell <session_id>` | `--index N` | 指定セルを実行し、RunResult のセル形式（第 3 層キャップ適用済み）を返す |
-| `session exec <session_id>` | (`--code STR` \| `--code-file PATH`) | セル配列を変更せず任意 Python コードを実行し、セル形式で返す（擬似 `index = 9000 + exec_counter`、`cell_id = "exec-<N>"` のため、ログ・画像等は `cell_9001_stdout.txt` / `cell_9001_out_00.png` のように出力される） |
-| `session run-all <session_id>` | `session_id` | 全コードセルを先頭から実行し、セル結果の配列を返す（`stop_on_error=True` 固定で最初のエラー時に中断し、`skipped` エントリは返さず、1 回の呼び出し全体で 64 KiB のインラインストリーム予算を共有する） |
-| `session save <session_id>` | `session_id` | `syncNow`（MEMFS→Host 同期）と `save`（`.ipynb` 保存）を実行し、`{sync, save}` を返す |
-| `session status <session_id>` | `session_id` | `{session_id, pid, socket, artifacts_dir, idle_elapsed_sec, total_elapsed_sec, server_alive}` を返す（実行時に `last_activity` が更新されるため `idle_ttl` がリセットされ、`idle_elapsed_sec` はほぼ `0.0` になる） |
-| `session close <session_id>` | `[--publish-to DIR]` | `syncNow` + `save` + 成果物確定（`session_result.json`: `{session_id, status, artifacts_dir, executed_path, executed_sha256, artifacts, published_paths, warnings, policy_audit}`）後にデーモンを終了。`--publish-to` は `status == "succeeded"` ゲートなしで実行される |
+| `session run-cell <session_id>` | `--index N` | 指定セルを実行し、RunResult のセル形式（第 3 層キャップ適用済み）を返す（`--cell-timeout` 超過時は `status: "timeout"` / `CellTimeoutError` を返し、セッションは `kernel_hung` 状態へ遷移） |
+| `session exec <session_id>` | (`--code STR` \| `--code-file PATH`) | セル配列を変更せず任意 Python コードを実行し、セル形式で返す（擬似 `index = 9000 + exec_counter`、`cell_id = "exec-<N>"` のため、ログ・画像等は `cell_9001_stdout.txt` / `cell_9001_out_00.png` のように出力される。`--cell-timeout` 超過時は `status: "timeout"` / `CellTimeoutError` を返し `kernel_hung` へ遷移） |
+| `session run-all <session_id>` | `session_id` | 全コードセルを先頭から実行し、セル結果の配列を返す（`stop_on_error=True` 固定で最初のエラーまたはタイムアウト時に中断し、`skipped` エントリは返さず、1 回の呼び出し全体で 64 KiB のインラインストリーム予算を共有する） |
+| `session save <session_id>` | `session_id` | `syncNow`（MEMFS→Host 同期、30s 上限）と `save`（`.ipynb` 保存、30s 上限）を実行し、`{sync, save}` を返す |
+| `session status <session_id>` | `session_id` | `{session_id, pid, socket, artifacts_dir, idle_elapsed_sec, total_elapsed_sec, server_alive, cell_timeout, kernel_hung, hung_reason}` を返す（実行時に `last_activity` が更新されるため `idle_ttl` がリセットされ、`idle_elapsed_sec` はほぼ `0.0` になる） |
+| `session close <session_id>` | `[--publish-to DIR]` | `syncNow` + `save` + 成果物確定（`session_result.json`: `{session_id, status, artifacts_dir, executed_path, executed_sha256, artifacts, published_paths, warnings, policy_audit}`）後にデーモンを終了。`kernel_hung` 時は memfs 検査と `syncNow` をスキップし、`save` のみ `5.0` 秒上限で試行して確実に終了する。`--publish-to` は `status == "succeeded"` ゲートなしで実行される |
 | `session list` | なし | `session.json` を走査し、応答可能な生存セッションのみ一覧 `[{...session.json fields..., live_status}]` で返す |
 | `session gc` | `[--max-age-hours 24.0]` | 応答しないセッション・死亡ジョブの回収と、古い実行ディレクトリの削除を行い、`{cleaned_sessions, cleaned_jobs, cleaned_dirs}` を返す（`.slots/` とアクティブジョブは保護） |
 
 > [!IMPORTANT]
 > **`session *` の終了コード・タイムアウト注意**:
-> - `session run-cell` / `session run-all` / `session exec` は、UDS RPC が成功した時点で Python セル内に例外が発生していても（JSON 上 `status == "error"` でも）終了コード **`0`** を返します（`10` にはなりません）。必ず返却 JSON の `status` を確認してください。RPC／デーモンエラー時のみ `{"error": {"ename": "SessionError", "evalue": "..."}}` を出力し終了コード `13` を返します。
-> - セッションには `--cell-timeout` がなく、UDS RPC のタイムアウトが **`120.0` 秒固定**です。セル実行が 120 秒を超えると CLI 側は `SessionError`（終了コード `13`）で失敗しますが、デーモン側ではロック（`asyncio.Lock`）を保持したまま実行が継続するため、TTL 満了または `session gc` まで後続コマンドがブロックされます。
+> - `session run-cell` / `session run-all` / `session exec` は、UDS RPC が成功した時点で Python セル内に例外やセルタイムアウトが発生していても（JSON 上 `status == "error"` や `status == "timeout"` でも）終了コード **`0`** を返します（`10` / `12` にはなりません）。必ず返却 JSON の `status` を確認してください。RPC／デーモンエラー時のみ `{"error": {"ename": "SessionError", "evalue": "..."}}` を出力し終了コード `13` を返します。
+> - `--cell-timeout`（既定 `60.0` 秒）を超過したセルは `status: "timeout"` / `CellTimeoutError` を返して `asyncio.Lock` を解放しますが、WebKitGTK 環境ではカーネル割り込みができないためセッションは `kernel_hung: true`（要 `close`）状態へ遷移します。以降 `status` と `close` 以外の操作は即座に `SessionError`（終了コード `13`）となるため、`session close` で終了して新しいセッションを開始してください。UDS クライアント側タイムアウトは `session.json` の `cell_timeout`・`absolute_ttl` とメソッド種別から動的に算出されます。
 
 ### 3.4 `jbox-agent jobs`
 
@@ -299,8 +301,9 @@ uv run --project tools/agent-runner jbox-agent mcp [--workers N]
   - **絶対 TTL**: 既定 `3600.0` 秒（60 分）
   - いずれかを超過するとデーモンが自動的に `syncNow` + `save` + 成果物確定を行い終了します。
 - **タイムアウトとロック**:
-  - セッションにはセル単位タイムアウト（`--cell-timeout`）がなく、UDS RPC のタイムアウトは `120.0` 秒固定（`session start` の起動待ちも `120.0` 秒固定）です。120 秒超のハング時は CLI が `SessionError`（終了コード `13`）で失敗し、デーモンは `asyncio.Lock` を保持したままとなるため、TTL 満了または `session gc` まで後続コマンドがブロックされます。
-  - `session run-all` は `stop_on_error=True` 固定（最初のエラーで中断し、`skipped` エントリは返さない）、`session exec` は擬似 `index = 9000 + exec_counter`（`cell_id = "exec-<N>"`）を割り当てます。
+  - `session start --cell-timeout`（既定 `60.0` 秒）でセル実行（`run-cell` / `exec` / `run-all`）の上限を設定し、`session.json` に保存します。その他のブリッジ呼び出しにも明示タイムアウト（`getCells` / `setCell`: `15.0` 秒、`syncNow` / `save`: `30.0` 秒、`openNotebook`: `120.0` 秒）を設定し、UDS クライアント側タイムアウトは `session.json` の `cell_timeout`・`absolute_ttl` とメソッド種別から動的に算出します（`run_cell`/`exec`: `max(60.0, cell_timeout + 30.0)`、`run_all`: `max(cell_timeout + 30.0, min(absolute_ttl + 30.0, max(300.0, cell_timeout * 10 + 30.0)))`、`save`/`close`: `90.0`、`get_cells`/`set_cell`: `30.0`、`status`: `10.0`）。
+  - セル実行（または `save` 時の `syncNow`）がタイムアウトすると、`asyncio.Lock` を解放したうえで `kernel_hung = True` へ遷移します（`run-cell`/`exec`/`run-all` は構造化結果 `status: "timeout"` / `CellTimeoutError` を返却）。`kernel_hung` 中は `status` と `close` 以外の RPC を即座にエラー返却し、`close`（および TTL 満了）時は memfs 検査と `syncNow` をスキップして `save` を `5.0` 秒上限で試行したうえで確実に停止します。
+  - `session run-all` は `stop_on_error=True` 固定（最初のエラーまたはタイムアウトで中断し、`skipped` エントリは返さない）、`session exec` は擬似 `index = 9000 + exec_counter`（`cell_id = "exec-<N>"`）を割り当てます。
 - **終了・回収**:
   - `session close`（および TTL 満了）時は `syncNow` → `save` → 第 2 層キャップ検査 → スナップショット差分抽出 → `artifacts/session_result.json` 出力を行います。`--publish-to <dir>` 指定時は `status` にかかわらず（`status == "succeeded"` ゲートなし）、出力先直下へフラットに（`src.name` で）非破壊コピーします（既存衝突時は `<stem>.<session_id><ext>`、再衝突時は `<stem>.<session_id>.<counter><ext>`）。
   - 異常終了等で残ったソケット・`session.json`・孤立プロセスは `session gc` で回収できます（既定で 24 時間超の古い実行ディレクトリも削除）。
