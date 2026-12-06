@@ -852,3 +852,346 @@ def test_auto_gc_failure_does_not_break_submit_job_or_pollute_stdout(
 
     captured = capsys.readouterr()
     assert captured.out == ""
+
+
+class _FakeSessionCore:
+    def __init__(self, notebooks_dir: Path) -> None:
+        self.notebooks_dir = notebooks_dir
+        self.calls: list[tuple[str, tuple[Any, ...], float | None]] = []
+        self.memfs_checks = 0
+        self.handlers: dict[str, Any] = {}
+
+    def is_server_alive(self) -> bool:
+        return True
+
+    async def check_memfs_warnings(self) -> list[str]:
+        self.memfs_checks += 1
+        return []
+
+    async def call_bridge(
+        self, method: str, *args: Any, timeout_sec: float | None = None
+    ) -> Any:
+        self.calls.append((method, args, timeout_sec))
+        handler = self.handlers.get(method)
+        if handler is None:
+            return {}
+        res = handler(*args, timeout_sec=timeout_sec)
+        if asyncio.iscoroutine(res):
+            return await res
+        return res
+
+    def policy_audit(self) -> dict[str, Any]:
+        return {"blocked_requests": [], "blocked_count": 0}
+
+
+def _make_daemon_with_fake_core(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    sess_id: str,
+    cell_timeout: float = 10.0,
+) -> tuple[session.SessionDaemon, _FakeSessionCore, Path]:
+    runs_root, nb = _setup_fake_env(tmp_path, monkeypatch)
+    sdir = runs_root / sess_id
+    nb_dir = sdir / "notebooks"
+    art_dir = sdir / "artifacts"
+    nb_dir.mkdir(parents=True, exist_ok=True)
+    art_dir.mkdir(parents=True, exist_ok=True)
+    staged_nb = nb_dir / nb.name
+    staged_nb.write_text(nb.read_text(encoding="utf-8"), encoding="utf-8")
+
+    sock_path = tmp_path / f"{sess_id}.sock"
+    daemon = session.SessionDaemon(
+        session_id=sess_id,
+        notebook_path=nb,
+        input_files=[],
+        browser_name="webkit",
+        idle_ttl=60.0,
+        absolute_ttl=300.0,
+        socket_path=sock_path,
+        cell_timeout=cell_timeout,
+    )
+    core = _FakeSessionCore(nb_dir)
+    daemon.core = core  # type: ignore[assignment]
+    daemon.staged_nb_rel = nb.name
+    daemon.before_snap = {}
+    return daemon, core, sock_path
+
+
+def test_session_cell_timeout_validation_and_cli_option(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """session start --cell-timeout の CLI 解析と正値バリデーションを検証する。"""
+    from jbox_agent import cli
+
+    _, nb = _setup_fake_env(tmp_path, monkeypatch)
+    parser = cli.build_parser()
+    args_default = parser.parse_args(["session", "start", str(nb)])
+    assert args_default.cell_timeout == 60.0
+
+    args_custom = parser.parse_args(["session", "start", str(nb), "--cell-timeout", "12.5"])
+    assert args_custom.cell_timeout == 12.5
+
+    for bad in (0.0, -5.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            session.SessionDaemon(
+                session_id="sess_bad",
+                notebook_path=nb,
+                input_files=[],
+                browser_name="webkit",
+                idle_ttl=60.0,
+                absolute_ttl=300.0,
+                socket_path=tmp_path / "bad.sock",
+                cell_timeout=bad,
+            )
+        with pytest.raises(ValueError):
+            asyncio.run(
+                session.start_session_client(
+                    notebook_path=nb,
+                    input_files=[],
+                    browser_name="webkit",
+                    idle_ttl=60.0,
+                    absolute_ttl=300.0,
+                    cell_timeout=bad,
+                )
+            )
+
+
+def test_session_run_cell_timeout_transitions_to_kernel_hung_and_close_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """run_cell タイムアウトで構造化 timeout 返却→ロック解放→kernel_hung→close 完了となること。"""
+    daemon, core, sock_path = _make_daemon_with_fake_core(
+        tmp_path, monkeypatch, sess_id="sess_hung_rc", cell_timeout=15.0
+    )
+
+    def _get_cells(*, timeout_sec: float | None = None) -> list[dict[str, Any]]:
+        return [{"index": 0, "id": "c0", "type": "code", "source": "while True: pass"}]
+
+    def _run_cell(idx: int, opts: dict[str, Any], *, timeout_sec: float | None = None) -> Any:
+        raise asyncio.TimeoutError()
+
+    def _save(*, timeout_sec: float | None = None) -> Any:
+        raise asyncio.TimeoutError()
+
+    core.handlers["getCells"] = _get_cells
+    core.handlers["runCell"] = _run_cell
+    core.handlers["save"] = _save
+
+    async def _run() -> None:
+        server = await asyncio.start_unix_server(daemon._handle_client, path=str(sock_path))
+        try:
+            # 1. run_cell がタイムアウトしても構造化結果で返り、ロックが解放される
+            resp = await session._send_uds_request(
+                str(sock_path), "run_cell", {"index": 0}, timeout_sec=5.0
+            )
+            assert resp["ok"] is True
+            assert resp["result"]["status"] == "timeout"
+            assert resp["result"]["error"]["ename"] == "CellTimeoutError"
+            assert daemon.lock.locked() is False
+
+            # runCell に self.cell_timeout (15.0) が渡されていること
+            run_calls = [c for c in core.calls if c[0] == "runCell"]
+            assert len(run_calls) == 1
+            assert run_calls[0][2] == 15.0
+
+            # 2. status が kernel_hung: True を返す
+            st_resp = await session._send_uds_request(str(sock_path), "status", timeout_sec=5.0)
+            assert st_resp["ok"] is True
+            assert st_resp["result"]["kernel_hung"] is True
+            assert st_resp["result"]["cell_timeout"] == 15.0
+            assert st_resp["result"]["hung_reason"]
+
+            # 3. 後続の実行・操作 RPC はブリッジを呼ばず即拒否される
+            calls_before = len(core.calls)
+            for m, p in [
+                ("run_cell", {"index": 0}),
+                ("exec", {"code": "1+1"}),
+                ("run_all", {}),
+                ("get_cells", {}),
+                ("set_cell", {"index": 0, "source": "1+1"}),
+                ("save", {}),
+            ]:
+                rej = await session._send_uds_request(str(sock_path), m, p, timeout_sec=5.0)
+                assert rej["ok"] is False
+                assert "hung" in rej["error"].lower()
+            assert len(core.calls) == calls_before
+
+            # 4. close は memfs/syncNow をスキップし save(5.0s) タイムアウト時も完走する
+            cl_resp = await session._send_uds_request(str(sock_path), "close", {}, timeout_sec=5.0)
+            assert cl_resp["ok"] is True
+            assert core.memfs_checks == 0
+            assert [c[0] for c in core.calls[calls_before:]] == ["save"]
+            assert core.calls[-1][2] == session.HUNG_FINALIZE_SAVE_TIMEOUT_SEC
+            assert daemon.stop_event.is_set() is True
+            assert (daemon.artifacts_dir / "session_result.json").is_file()
+            assert any("kernel is hung" in w for w in cl_resp["result"]["warnings"])
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(_run())
+
+
+def test_session_exec_and_run_all_timeout_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """exec と run_all のタイムアウト時に構造化 timeout が返り、run_all は skipped を付けず break すること。"""
+    # Case A: exec timeout
+    daemon_exec, core_exec, sock_exec = _make_daemon_with_fake_core(
+        tmp_path, monkeypatch, sess_id="sess_hung_exec", cell_timeout=8.0
+    )
+
+    def _exec_timeout(code: str, *, timeout_sec: float | None = None) -> Any:
+        raise asyncio.TimeoutError()
+
+    core_exec.handlers["exec"] = _exec_timeout
+
+    async def _run_exec() -> None:
+        server = await asyncio.start_unix_server(daemon_exec._handle_client, path=str(sock_exec))
+        try:
+            resp = await session._send_uds_request(
+                str(sock_exec), "exec", {"code": "while True: pass"}, timeout_sec=5.0
+            )
+            assert resp["ok"] is True
+            assert resp["result"]["index"] == 9001
+            assert resp["result"]["cell_id"] == "exec-1"
+            assert resp["result"]["status"] == "timeout"
+            assert resp["result"]["error"]["ename"] == "CellTimeoutError"
+            assert daemon_exec.kernel_hung is True
+            assert core_exec.calls[0][2] == 8.0
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(_run_exec())
+
+    # Case B: run_all timeout -> cell 0 ok, cell 1 timeout, cell 2 not executed (no skipped)
+    daemon_all, core_all, sock_all = _make_daemon_with_fake_core(
+        tmp_path, monkeypatch, sess_id="sess_hung_all", cell_timeout=9.0
+    )
+    core_all.handlers["getCells"] = lambda *, timeout_sec=None: [
+        {"index": 0, "id": "c0", "type": "code", "source": "x = 1"},
+        {"index": 1, "id": "c1", "type": "code", "source": "while True: pass"},
+        {"index": 2, "id": "c2", "type": "code", "source": "y = 2"},
+    ]
+
+    def _run_cell_all(idx: int, opts: dict[str, Any], *, timeout_sec: float | None = None) -> Any:
+        if idx == 0:
+            return {"outputs": [], "status": "ok"}
+        if idx == 1:
+            raise asyncio.TimeoutError()
+        raise AssertionError("Cell 2 should not be executed after timeout")
+
+    core_all.handlers["runCell"] = _run_cell_all
+
+    async def _run_all() -> None:
+        server = await asyncio.start_unix_server(daemon_all._handle_client, path=str(sock_all))
+        try:
+            resp = await session._send_uds_request(str(sock_all), "run_all", {}, timeout_sec=5.0)
+            assert resp["ok"] is True
+            results = resp["result"]
+            assert len(results) == 2
+            assert results[0]["status"] == "ok"
+            assert results[1]["status"] == "timeout"
+            assert results[1]["error"]["ename"] == "CellTimeoutError"
+            assert daemon_all.kernel_hung is True
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(_run_all())
+
+
+def test_session_bridge_timeouts_for_meta_and_save_rpcs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """get_cells / set_cell / save RPC に明示タイムアウトが渡り、タイムアウト時はエラー返却されること。"""
+    daemon, core, sock_path = _make_daemon_with_fake_core(
+        tmp_path, monkeypatch, sess_id="sess_meta_to", cell_timeout=20.0
+    )
+    core.handlers["getCells"] = lambda *, timeout_sec=None: (_ for _ in ()).throw(asyncio.TimeoutError())
+    core.handlers["setCell"] = lambda idx, src, *, timeout_sec=None: (_ for _ in ()).throw(asyncio.TimeoutError())
+    core.handlers["syncNow"] = lambda *, timeout_sec=None: (_ for _ in ()).throw(asyncio.TimeoutError())
+
+    async def _run() -> None:
+        server = await asyncio.start_unix_server(daemon._handle_client, path=str(sock_path))
+        try:
+            r_gc = await session._send_uds_request(str(sock_path), "get_cells", {}, timeout_sec=5.0)
+            assert r_gc["ok"] is False
+            assert core.calls[-1][2] == session.BRIDGE_CELL_META_TIMEOUT_SEC
+
+            r_sc = await session._send_uds_request(
+                str(sock_path), "set_cell", {"index": 0, "source": "1"}, timeout_sec=5.0
+            )
+            assert r_sc["ok"] is False
+            assert core.calls[-1][2] == session.BRIDGE_CELL_META_TIMEOUT_SEC
+            assert daemon.kernel_hung is False
+
+            r_sv = await session._send_uds_request(str(sock_path), "save", {}, timeout_sec=5.0)
+            assert r_sv["ok"] is False
+            assert core.calls[-1][2] == session.BRIDGE_SYNC_TIMEOUT_SEC
+            assert daemon.kernel_hung is True
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(_run())
+
+
+def test_session_client_dynamic_uds_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """call_session_method が session.json とメソッドに応じて UDS タイムアウトを動的算出すること。"""
+    runs_root, _ = _setup_fake_env(tmp_path, monkeypatch)
+    recorded: list[tuple[str, float]] = []
+
+    async def _fake_send(
+        socket_path: str,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout_sec: float = 120.0,
+    ) -> dict[str, Any]:
+        recorded.append((method, timeout_sec))
+        return {"ok": True, "result": {}}
+
+    monkeypatch.setattr(session, "_send_uds_request", _fake_send)
+
+    # 1. cell_timeout=180.0
+    s1 = runs_root / "sess_dyn_180"
+    s1.mkdir(parents=True, exist_ok=True)
+    (s1 / "session.json").write_text(
+        json.dumps({"socket": "/tmp/s1.sock", "cell_timeout": 180.0, "absolute_ttl": 3600.0}),
+        encoding="utf-8",
+    )
+    asyncio.run(session.call_session_method("sess_dyn_180", "run_cell", {"index": 0}))
+    asyncio.run(session.call_session_method("sess_dyn_180", "exec", {"code": "1"}))
+    assert recorded[-2] == ("run_cell", 210.0)
+    assert recorded[-1] == ("exec", 210.0)
+
+    # 2. cell_timeout=60.0 across all methods
+    s2 = runs_root / "sess_dyn_60"
+    s2.mkdir(parents=True, exist_ok=True)
+    (s2 / "session.json").write_text(
+        json.dumps({"socket": "/tmp/s2.sock", "cell_timeout": 60.0, "absolute_ttl": 3600.0}),
+        encoding="utf-8",
+    )
+    for m in ("run_all", "save", "close", "get_cells", "set_cell", "status"):
+        asyncio.run(session.call_session_method("sess_dyn_60", m, {}))
+    expected = {
+        "run_all": 630.0,
+        "save": 90.0,
+        "close": 90.0,
+        "get_cells": 30.0,
+        "set_cell": 30.0,
+        "status": 10.0,
+    }
+    for m, t in recorded[-6:]:
+        assert t == expected[m]
+
+    # 3. legacy session.json without cell_timeout -> fallback 60.0 -> run_cell=90.0
+    s3 = runs_root / "sess_dyn_legacy"
+    s3.mkdir(parents=True, exist_ok=True)
+    (s3 / "session.json").write_text(json.dumps({"socket": "/tmp/s3.sock"}), encoding="utf-8")
+    asyncio.run(session.call_session_method("sess_dyn_legacy", "run_cell", {"index": 0}))
+    assert recorded[-1] == ("run_cell", 90.0)
