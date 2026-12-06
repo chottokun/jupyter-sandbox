@@ -192,6 +192,10 @@ The technical documentation is structured in compliance with **Open Knowledge Fo
   - [JupyterLab UI Localization Guide (`docs/playbooks/localization.md`)](docs/playbooks/localization.md)
 - 🛠️ **References (`docs/references/`)**
   - [Troubleshooting & Knowledge Base (`docs/references/troubleshooting.md`)](docs/references/troubleshooting.md)
+- 🤖 **Agent Lane (`docs/agent-lane/`, in Japanese)**
+  - [Agent Lane API Reference (`docs/agent-lane/api.md`)](docs/agent-lane/api.md)
+  - [Agent Lane Guide (`docs/agent-lane/agent-guide.md`)](docs/agent-lane/agent-guide.md)
+  - [MCP Client Guide (`docs/agent-lane/mcp-guide.md`)](docs/agent-lane/mcp-guide.md)
 
 ---
 

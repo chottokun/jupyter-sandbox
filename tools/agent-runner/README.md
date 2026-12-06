@@ -6,6 +6,7 @@ JupyterSandbox のヘッドレス実行・セル粒度セッション操作を�
 
 - [API リファレンス](../../docs/agent-lane/api.md) — コマンド仕様・終了コード・`RunResult` スキーマ・3 層キャップ・セッション契約
 - [エージェント向け利用ガイド](../../docs/agent-lane/agent-guide.md) — 自律ループ・訂正手順・アンチパターン・実践上の注意
+- [MCP クライアント利用ガイド](../../docs/agent-lane/mcp-guide.md) — MCP クライアントへの登録・ジョブ契約・運用上の注意
 
 ## インストール / 実行方法
 
