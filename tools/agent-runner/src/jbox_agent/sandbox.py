@@ -13,7 +13,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from playwright.async_api import Browser, BrowserContext, Page, Playwright, Route, async_playwright
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Page,
+    Playwright,
+    Route,
+    TimeoutError as PlaywrightTimeoutError,
+    async_playwright,
+)
 
 _SERVER_URL_RE = re.compile(r"EJS_SERVER_URL=(http://127\.0\.0\.1:\d+)")
 _CSP_REFUSED_URL_RE = re.compile(
@@ -189,10 +197,17 @@ class SandboxCore:
 
         target_url = f"{self.server_url}/lab/index.html?jboxAgentBridge=1"
         await self._page.goto(target_url, wait_until="domcontentloaded", timeout=timeout_sec * 1000)
-        await self._page.wait_for_function(
-            "() => Boolean(window.__JBOX_AGENT_BRIDGE__)",
-            timeout=timeout_sec * 1000,
-        )
+        try:
+            await self._page.wait_for_function(
+                "() => Boolean(window.__JBOX_AGENT_BRIDGE__)",
+                timeout=timeout_sec * 1000,
+            )
+        except PlaywrightTimeoutError:
+            await self._page.reload(wait_until="domcontentloaded", timeout=timeout_sec * 1000)
+            await self._page.wait_for_function(
+                "() => Boolean(window.__JBOX_AGENT_BRIDGE__)",
+                timeout=timeout_sec * 1000,
+            )
 
     async def call_bridge(self, method: str, *args: Any, timeout_sec: float | None = None) -> Any:
         """window.__JBOX_AGENT_BRIDGE__[method](*args) を呼び出す。"""

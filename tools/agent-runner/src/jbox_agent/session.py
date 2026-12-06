@@ -99,6 +99,7 @@ class SessionDaemon:
 
         self.core: SandboxCore | None = None
         self.staged_nb_rel: str = ""
+        self.staging_warnings: list[str] = []
         self.before_snap: dict[str, dict[str, Any]] = {}
         self.exec_counter = 0
 
@@ -117,7 +118,9 @@ class SessionDaemon:
             browser_name=self.browser_name,
         )
         self.core.prepare_dirs()
-        self.staged_nb_rel = stage_inputs(self.notebook_path, self.input_files, self.core.notebooks_dir)
+        self.staged_nb_rel, self.staging_warnings = stage_inputs(
+            self.notebook_path, self.input_files, self.core.notebooks_dir
+        )
         self.before_snap = snapshot_directory(self.core.notebooks_dir)
 
         await self.core.start_server()
@@ -302,7 +305,7 @@ class SessionDaemon:
         self.closed = True
         assert self.core is not None
 
-        warnings: list[str] = []
+        warnings: list[str] = list(self.staging_warnings)
         with contextlib.suppress(Exception):
             warnings.extend(await self.core.check_memfs_warnings())
         with contextlib.suppress(Exception):

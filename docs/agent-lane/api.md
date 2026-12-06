@@ -63,6 +63,8 @@ uv run --project tools/agent-runner jbox-agent run path/to/notebook.ipynb \
 
 ノートブックを隔離環境で一括実行し、`RunResult` JSON（`schema_version: "1.0"`）を出力します。
 
+> **kernelspec の正規化**: ステージング時に、入力ノートブックのコピー側でのみ `metadata.kernelspec` を本製品のカーネル（`name: "python"`）へ正規化します。`python` 以外の name（例: `python3`）は書き換え、kernelspec が無い場合は補完します。これは、name が一致しないノートブックを開くと JupyterLab がカーネル選択ダイアログを表示し、ヘッドレス実行が停止するためです。原本ファイルは変更されません。正規化が行われた場合は `RunResult.warnings` に記録されます（例: `kernelspec normalized: 'python3' -> 'python' (staged copy only)`）。
+
 ```text
 jbox-agent run <notebook> [--input-file INPUT_FILE ...] [--out OUT]
                [--timeout TIMEOUT] [--cell-timeout CELL_TIMEOUT]
