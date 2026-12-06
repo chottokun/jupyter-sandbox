@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from jbox_agent.cli import main
 from jbox_agent.config import (
     CELL_INLINE_STREAM_LIMIT_BYTES,
+    EXIT_CANCELLED,
     EXIT_CELL_ERROR,
     EXIT_CRASH,
     EXIT_INFRA_ERROR,
@@ -177,12 +178,14 @@ def test_exit_codes_and_cli_missing_notebook(tmp_path: Path, monkeypatch, capsys
         "timeout": EXIT_TIMEOUT,
         "crash": EXIT_CRASH,
         "infra_error": EXIT_INFRA_ERROR,
+        "cancelled": EXIT_CANCELLED,
     }
     assert EXIT_SUCCEEDED == 0
     assert EXIT_CELL_ERROR == 10
     assert EXIT_TIMEOUT == 11
     assert EXIT_CRASH == 12
     assert EXIT_INFRA_ERROR == 13
+    assert EXIT_CANCELLED == 14
 
     monkeypatch.setenv("JBOX_RUNS_ROOT", str(tmp_path / "runs"))
     code = main(["run", str(tmp_path / "nonexistent.ipynb")])

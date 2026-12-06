@@ -6,11 +6,12 @@
 
 ## 1. 概要
 
-`jbox-agent` は、JupyterSandbox と同じ Rust サーバ（`EJS_SERVER_ONLY=1`）および Pyodide カーネルをヘッドレスブラウザ（Playwright WebKit / Chromium）上で駆動し、エージェントがノートブックを自動実行・検証・訂正するための JSON ベース CLI を提供します。
+`jbox-agent` は、JupyterSandbox と同じ Rust サーバ（`EJS_SERVER_ONLY=1`）および Pyodide カーネルをヘッドレスブラウザ（Playwright WebKit / Chromium）上で駆動し、エージェントがノートブックを自動実行・検証・訂正するための JSON ベース CLI および非常駐 MCP（stdio）サーバを提供します。
 
-### 提供する 2 つの実行形態
-1. **バッチ実行 (`jbox-agent run`)**: 1 ノートブックを隔離環境で先頭から一括実行し、構造化結果（`RunResult` JSON）と成果物（実行済み `.ipynb`、生成ファイル、画像、ログ）を返して即座に環境を破棄します。
-2. **セル粒度セッション操作 (`jbox-agent session *`)**: カーネル状態・MEMFS ファイルを保持した専用デーモンを起動し、セル一覧取得・ソース差し替え・単一セル実行・任意コード実行・保存を反復できます。
+### 提供する実行形態とインターフェース
+1. **バッチ実行 (`jbox-agent run` / MCP `sandbox_run_notebook`)**: 1 ノートブックを隔離環境で先頭から一括実行し、構造化結果（`RunResult` JSON）と成果物（実行済み `.ipynb`、生成ファイル、画像、ログ）を返して即座に環境を破棄します。同時実行制御（既定 `workers=1`）と FIFO キューによりリソース競合を防ぎます。
+2. **セル粒度セッション操作 (`jbox-agent session *`)**: カーネル状態・MEMFS ファイルを保持した専用デーモンを起動し、セル一覧取得・ソース差し替え・単一セル実行・任意コード実行・保存を反復できます（CLI 専用・バッチキュー対象外）。
+3. **MCP (stdio) サーバ (`jbox-agent mcp`)**: バッチ実行・ジョブ管理・成果物読み取りの 7 ツールを静的公開する薄いラッパーです。
 
 ### 隔離の原則
 - **原本不干渉**: 入力 `.ipynb` および `--input-file` はすべて隔離領域 `<runs_root>/<id>/data/notebooks/` へコピーしてから実行します。原本ファイルへは一切書き込みません。
@@ -68,6 +69,7 @@ jbox-agent run <notebook> [--input-file INPUT_FILE ...] [--out OUT]
                [--browser {webkit,chromium}]
                [--stop-on-error | --continue-on-error]
                [--publish-to PUBLISH_TO]
+               [--workers N] [--detach]
 ```
 
 | 引数 / オプション | 型 | 既定値 | 説明 |
@@ -81,17 +83,22 @@ jbox-agent run <notebook> [--input-file INPUT_FILE ...] [--out OUT]
 | `--stop-on-error` | フラグ | `True`（既定） | セルエラー発生時に後続セルを `skipped` として中断 |
 | `--continue-on-error` | フラグ | `False` | セルエラー発生後も後続セルの実行を継続 |
 | `--publish-to` | Path | なし | `status == "succeeded"` のときのみ、実行済み `.ipynb` と生成ファイルを指定ディレクトリへ非破壊コピー |
+| `--workers` | int（`>= 1`） | `JBOX_WORKERS` または `1` | バッチ実行の同時実行上限 |
+| `--detach` | フラグ | `False` | デタッチワーカーへジョブを投入し、即座に `job_id` 等を含む JSON を返して終了 |
+
+- **フォアグラウンド（既定）**: ジョブ投入後、完了まで待機して `RunResult` JSON を出力し、`STATUS_TO_EXIT_CODE` に従った終了コードで終了します。待機中に `Ctrl-C` (`SIGINT`) を受けると自動キャンセルを発行し、終了コード `14` で終了します。
+- **デタッチ (`--detach`)**: 投入レスポンス JSON（`job_id`, `run_id`, `status`, `queue_position`, `workers_limit`, `artifacts_dir`, `result_path`）を即座に出力して終了コード `0`（早期検証失敗時のみ `13`）で終了します。
 
 ### 3.2 `jbox-agent capabilities`
 
-JupyterLite の `jupyter-lite.json` からプリロード設定を読み取り、各上限値の既定値とともに JSON で返します。
+JupyterLite の `jupyter-lite.json` からプリロード設定を読み取り、各上限値の既定値および現在のキュー状態とともに JSON で返します。
 
 ```text
-jbox-agent capabilities
+jbox-agent capabilities [--workers N]
 ```
 
 - 終了コード: `0`
-- 主な返却フィールド: `schema_version`, `server_bin`, `jupyterlite_dir`, `environment`（`pyodide_version`, `preloaded_pyodide_packages`, `preloaded_piplite_packages`）, `limits`（タイムアウト・3 層キャップの各バイト上限）。
+- 主な返却フィールド: `schema_version`, `server_bin`, `jupyterlite_dir`, `environment`（`pyodide_version`, `preloaded_pyodide_packages`, `preloaded_piplite_packages`）, `limits`（タイムアウト・3 層キャップの各バイト上限）, `queue`（`default_workers`, `effective_workers`, `workers_source`, `max_queue_size`, `running_count`, `queued_count`, `active_slots`, `scope`）。
 
 ### 3.3 `jbox-agent session`
 
@@ -124,7 +131,52 @@ jbox-agent session start <notebook> [--input-file INPUT_FILE ...]
 | `session status <session_id>` | `session_id` | PID・経過時間・`server_alive` 等の稼働状態を返す |
 | `session close <session_id>` | `[--publish-to DIR]` | `syncNow` + `save` + 成果物確定（`session_result.json`）後にデーモンを終了 |
 | `session list` | なし | `session.json` を走査し、応答可能な生存セッションのみ一覧で返す |
-| `session gc` | `[--max-age-hours 24.0]` | 応答しないセッションの残骸回収と、古い実行ディレクトリの削除を行う |
+| `session gc` | `[--max-age-hours 24.0]` | 応答しないセッション・死亡ジョブの回収と、古い実行ディレクトリの削除を行う（`.slots/` とアクティブジョブは保護） |
+
+### 3.4 `jbox-agent jobs`
+
+バッチ実行ジョブの照会・結果取得・キャンセル・GC を行います。すべて機械可読 JSON を `stdout` へ出力します。
+
+```text
+jbox-agent jobs list   [--status STATUS] [--limit 50]
+jbox-agent jobs status <job_id>
+jbox-agent jobs result <job_id> [--wait] [--timeout 600]
+jbox-agent jobs cancel <job_id>
+jbox-agent jobs gc     [--max-age-hours 24.0]
+```
+
+- `jobs result <job_id>` 返却エンベロープ（MCP `sandbox_get_job_result` と同一スキーマ）:
+  ```json
+  {
+    "job_id": "run_20261206_090000_a1b2c3",
+    "status": "succeeded",
+    "ready": true,
+    "queue_position": null,
+    "result": { "...RunResult v1.0..." }
+  }
+  ```
+  未完了時は `"ready": false, "result": null` となります。`--wait` 指定時に `--timeout` を超過した場合は終了コード `11` (`timeout`)、存在しない `job_id` 等は `13` (`infra_error`) を返します。
+
+### 3.5 `jbox-agent mcp`
+
+公式 `mcp` SDK（`FastMCP`）により stdio トランスポートで非常駐 MCP サーバを起動します。
+
+```bash
+uv run --project tools/agent-runner jbox-agent mcp [--workers N]
+```
+
+- **stdio ストリーム保護**: すべてのログは `stderr` へ出力し、`stdout` は JSON-RPC 専用として保護されます。ワーカープロセスはデタッチ起動され、MCP の stdio FD を継承しません。
+- **静的公開 7 ツール**:
+  1. `sandbox_run_notebook(notebook_path, input_files=None, out_dir=None, timeout_sec=300.0, cell_timeout_sec=60.0, browser="webkit", stop_on_error=True, publish_to=None, wait_sec=0.0)`: ジョブを投入し、既定（`wait_sec=0.0`）では即座に `job_id` を返します（`wait_sec` は最大 `60.0` 秒）。
+  2. `sandbox_get_job_status(job_id, wait_sec=0.0)`: ジョブ状態・`queue_position`・`is_terminal`・`elapsed_ms` を返します（`wait_sec` は最大 `30.0` 秒でロングポーリング可能）。
+  3. `sandbox_get_job_result(job_id)`: 統一エンベロープ（`ready`, `result`）を返します。
+  4. `sandbox_cancel_job(job_id)`: `queued` / `running` ジョブにキャンセル要求を発行します（終端済みは `accepted: false` でべき等）。
+  5. `sandbox_list_jobs(status=None, limit=20)`: 新しい順のジョブ一覧と `queue` 統計を返します（`limit` は `1..200`）。
+  6. `sandbox_list_capabilities()`: `get_capabilities()`（`queue` 含む）を返します。
+  7. `sandbox_read_artifact(job_id, artifact_path, offset_bytes=0, max_bytes=None, encoding="auto")`: `artifacts/` 配下の成果物を 4 段階パストラバーサル防御（`job_id` 検証、`artifact_path` 構文検証、`artifacts_dir` 境界確定、シンボリックリンク脱出遮断）のもとで読み取ります。
+     - **ラスター画像**（PNG/JPEG/WebP/GIF）: 上限 **4 MiB** 以内は `TextContent`（メタデータ）+ `ImageContent` を返却（超過時はメタデータのみ）。
+     - **テキスト**（`.txt`, `.log`, `.csv`, `.ipynb`, `.py`, `.svg` 等）: 上限 **128 KiB** 単位で UTF-8 境界安全に返却し、`offset_bytes` / `next_offset_bytes` によるページングに対応。
+     - **その他バイナリ**: `encoding="auto"` はメタデータのみ（`sha256`, `size_bytes`, `mime_type`）、`encoding="base64"` 明示時は上限 **512 KiB** 以内で Base64 返却。
 
 ---
 
@@ -139,6 +191,7 @@ jbox-agent session start <notebook> [--input-file INPUT_FILE ...]
 | `timeout` | `11` | 全体タイムアウトまたはセルタイムアウトに到達（ブラウザ・サーバは強制終了） |
 | `crash` | `12` | 実行中のブラウザまたはサーバの異常終了・ブリッジ通信失敗 |
 | `infra_error` | `13` | 入力ファイル不在、バイナリ/`jupyterlite` 未検出、セッション RPC エラー等の環境・基盤エラー |
+| `cancelled` | `14` | `cancel` / `SIGTERM` / `Ctrl-C` によるキャンセル完了 |
 
 ---
 
@@ -152,7 +205,7 @@ jbox-agent session start <notebook> [--input-file INPUT_FILE ...]
 |---|---|---|
 | `schema_version` | `string` | `"1.0"` 固定 |
 | `run_id` | `string` | 一意な実行 ID（例: `run_20261205_095900_a1b2c3`） |
-| `status` | `string` | `"succeeded" \| "cell_error" \| "timeout" \| "crash" \| "infra_error"` |
+| `status` | `string` | `"succeeded" \| "cell_error" \| "timeout" \| "crash" \| "infra_error" \| "cancelled"` |
 | `error_message` | `string`（任意） | `timeout` / `crash` / `infra_error` 時の詳細メッセージ（正常時は省略） |
 | `timing` | `object` | `{started_at, finished_at, preload_ms, execution_ms, sync_ms, total_ms}` |
 | `environment` | `object` | `{pyodide_version, preloaded_pyodide_packages, preloaded_piplite_packages, browser_engine}` |
@@ -218,6 +271,11 @@ jbox-agent session start <notebook> [--input-file INPUT_FILE ...]
   - `session close`（および TTL 満了）時は `syncNow` → `save` → 第 2 層キャップ検査 → スナップショット差分抽出 → `artifacts/session_result.json` 出力を行います。`--publish-to <dir>` 指定時は、同名既存ファイルを上書きしない衝突回避名（`<name>.<session_id><ext>`）で非破壊コピーします。
   - 異常終了等で残ったソケット・`session.json`・孤立プロセスは `session gc` で回収できます（既定で 24 時間超の古い実行ディレクトリも削除）。
 
+### 並列制御・キューとセッションの関係
+
+- **`workers` 解決優先順**: `--workers`（CLI/MCP 引数） > 環境変数 `JBOX_WORKERS` > 既定値 `1`（キュー上限 `max_queue_size = 64`、HoL FIFO + `flock` スロット制御）。
+- **並列制御（`workers`）の適用範囲**: `workers` オプションおよび実行キューは、バッチ実行（`jbox-agent run` および MCP `sandbox_run_notebook`）のみに適用されます。CLI の対話セッション（`jbox-agent session *`）は対象外であり、MCP ツールとしても公開していません（バッチ先行方針）。なお、バッチ実行とセッションを同時に稼働させた場合はそれぞれの分だけヘッドレスブラウザ＋Pyodide のメモリ（1 インスタンスあたり数百 MB 級）を消費するため、メモリ制約のある環境では不要なセッションを `jbox-agent session close` で終了してからバッチを実行してください。
+
 ---
 
 ## 7. 上限と切り詰め（3 層キャップ）
@@ -241,6 +299,7 @@ jbox-agent session start <notebook> [--input-file INPUT_FILE ...]
 | `JBOX_SERVER_BIN` | 利用者 / 呼び出し側 | Rust サーババイナリの明示パス |
 | `EJS_JUPYTERLITE_DIR` | 利用者 / 呼び出し側 | `jupyterlite/` ビルドディレクトリの明示パス（Runner からサーバへも引き継がれる） |
 | `JBOX_RUNS_ROOT` | 利用者 / 呼び出し側 | 隔離ワークスペース・実行履歴のルートディレクトリ（既定: `~/.cache/jupyter-sandbox-agent/runs`） |
+| `JBOX_WORKERS` | 利用者 / 呼び出し側 | バッチ実行の同時実行上限（既定: `1`、`1` 以上の整数） |
 | `EJS_SERVER_ONLY` | Runner が自動設定 (`1`) | ウィンドウを開かずローカル HTTP サーバモードで起動 |
 | `EJS_DATA_DIR` | Runner が自動設定 | `<runs_root>/<id>/data` を隔離データディレクトリとして指定 |
 | `EJS_NO_SEED` | Runner が自動設定 (`1`) | 隔離起動時の初期サンプルノートブック自動配置を抑止 |
@@ -253,7 +312,15 @@ jbox-agent session start <notebook> [--input-file INPUT_FILE ...]
 
 ```text
 <runs_root>/
+  ├── .slots/                             # 同時実行ゲート管理（gc 削除対象外）
+  │     ├── gate.lock                     # 短時間排他ロック（seq 採番・HoL 判定・スロット獲得）
+  │     ├── seq                           # 単調増加キュー連番
+  │     └── slot-<i>.lock                 # 実行中ワーカーが保持するスロットロック
   └── <run_id | session_id>/
+        ├── job.json                      # バッチジョブ状態・メタデータ
+        ├── job.lock                      # job.json 原子的更新用ロック
+        ├── worker.lock                   # ワーカー生存証明ロック
+        ├── worker.log                    # デタッチワーカーの標準出力・標準エラーログ
         ├── server.log                    # Rust サーバの標準出力・標準エラーログ
         ├── daemon.log                    # セッションデーモンのログ（session 時のみ）
         ├── session.json                  # セッションメタデータ（session 生存中）

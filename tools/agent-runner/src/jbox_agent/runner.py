@@ -25,12 +25,18 @@ from .sandbox import SandboxCore, SandboxCrashError, SandboxInfraError, make_run
 from .staging import compute_snapshot_diff, publish_artifacts, sha256_file, snapshot_directory, stage_inputs
 
 
-def _utc_iso() -> str:
+def utc_iso() -> str:
+    """現在時刻の UTC ISO-8601 ミリ秒文字列を返す。"""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def get_capabilities() -> dict[str, Any]:
-    """JupyterLite 設定と既定上限値を JSON 互換辞書で返す。"""
+_utc_iso = utc_iso
+
+
+def get_capabilities(workers: int | None = None) -> dict[str, Any]:
+    """JupyterLite 設定と既定上限値、キュー状態を JSON 互換辞書で返す。"""
+    from .jobs import get_queue_stats
+
     jl_dir = resolve_jupyterlite_dir()
     server_bin = resolve_server_bin()
     env_info = read_jupyterlite_environment(jl_dir)
@@ -49,6 +55,7 @@ def get_capabilities() -> dict[str, Any]:
             "api_cell_inline_stream_limit_bytes": CELL_INLINE_STREAM_LIMIT_BYTES,
             "api_run_inline_stream_limit_bytes": RUN_INLINE_STREAM_LIMIT_BYTES,
         },
+        "queue": get_queue_stats(workers=workers),
     }
 
 
@@ -61,10 +68,11 @@ async def run_notebook(
     browser_name: str = "webkit",
     stop_on_error: bool = True,
     publish_to: Path | None = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     """ノートブックを隔離環境で一括実行し、RunResult v1.0 を返す。"""
-    run_id = make_run_id("run")
-    started_at = _utc_iso()
+    run_id = run_id or make_run_id("run")
+    started_at = utc_iso()
     t_start = time.monotonic()
 
     runs_root = resolve_runs_root()

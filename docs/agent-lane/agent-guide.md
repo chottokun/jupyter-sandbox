@@ -100,3 +100,21 @@
 - **利用可能パッケージは `capabilities` で確認する**: Pyodide（WASM）環境では C 拡張を含む未移植パッケージは動作しません。実装前に必ず `jbox-agent capabilities` で利用可能パッケージ一覧を確認してください。
 - **実行モデルの違いを意識する**: `jbox-agent run` は毎回クリーンな使い捨てカーネル（ステートレス）で実行されます。前回のセル実行状態を引き継いで反復修正したい場合のみ `jbox-agent session` を使ってください。
 - **サブディレクトリ・20 MB 超ファイルに注意**: MEMFS 自動同期は作業ディレクトリ直下の 20 MB 以下のファイルを対象とします。サブディレクトリに出力すると同期対象外となり `warnings` に記録されるため、生成ファイルはカレントディレクトリ直下へ出力してください。
+
+---
+
+## 6. MCP からの非同期ジョブワークフロー
+
+MCP (stdio) 経由でノートブックを実行する場合は、以下の非同期ジョブフローを基本とします（既定では `workers=1` の FIFO キューで直列実行されます）。
+
+1. **環境確認**: `sandbox_list_capabilities()` を呼び出し、同梱パッケージと `queue.effective_workers`・`running_count` / `queued_count` を確認します。
+2. **ジョブ投入**: `sandbox_run_notebook(notebook_path="/path/to/notebook.ipynb", ...)` を呼び出し、即座に `job_id` を受け取ります（`wait_sec=0` が既定）。
+3. **完了待機（ロングポーリング）**: `sandbox_get_job_status(job_id=..., wait_sec=15)` を呼び出して完了を待ちます。`status == "queued"` で順番待ちしている場合も、重複投入せず同じ `job_id` で待機してください。不要になった場合は `sandbox_cancel_job(job_id=...)` で取り消せます。
+4. **結果取得**: `is_terminal == true` になったら `sandbox_get_job_result(job_id=...)` で完全な `RunResult` JSON を取得します。
+5. **成果物読取 (`sandbox_read_artifact`)**:
+   - **グラフ画像（PNG/JPEG/WebP/GIF）**: `sandbox_read_artifact(job_id, "artifacts/outputs/cell_01_out_00.png")` を呼ぶと `ImageContent` として直接画像を視覚確認できます。
+   - **巨大ログ・CSV**: 128 KiB を超えるテキストは `truncated: true` と `next_offset_bytes` が返ります。`offset_bytes=next_offset_bytes` を指定して段階的に読み取ってください。
+
+### キュー・並列実行時の追加アンチパターン
+- **キュー待ち中に同じノートブックを重複投入しない**: `queued` 応答は正常な待機状態です。再投入すると二重実行でキューを圧迫します。
+- **CLI セッションとバッチ実行の併用時のメモリ注意**: `jbox-agent session *` は `workers` 制限の対象外です。バッチ実行とセッションを同時に動かすとそれぞれのブラウザ＋Pyodide がメモリを消費するため、不要になったセッションは必ず `jbox-agent session close` で終了してください。
