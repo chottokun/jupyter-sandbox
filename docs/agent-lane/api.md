@@ -334,6 +334,8 @@ uv run --project tools/agent-runner jbox-agent mcp [--workers N]
 | `EJS_JUPYTERLITE_DIR` | 利用者 / 呼び出し側 | `jupyterlite/` ビルドディレクトリの明示パス（Runner からサーバへも引き継がれる） |
 | `JBOX_RUNS_ROOT` | 利用者 / 呼び出し側 | 隔離ワークスペース・実行履歴のルートディレクトリ（既定: `~/.cache/jupyter-sandbox-agent/runs`） |
 | `JBOX_WORKERS` | 利用者 / 呼び出し側 | バッチ実行の同時実行上限（既定: `1`、`1` 以上の整数） |
+| `JBOX_AUTO_GC` | 利用者 / 呼び出し側 | ジョブ投入時の軽量自動 GC の有効/無効（既定: 有効、`0` / `false` / `no` / `off` で無効化） |
+| `JBOX_GC_MAX_AGE_HOURS` | 利用者 / 呼び出し側 | 自動 GC による終端ジョブの保持期間（時間、既定: `24.0`、不正値時は `24.0` にフォールバック） |
 | `XDG_RUNTIME_DIR` | 利用者 / 呼び出し側 | セッション UDS ソケット配置先（`$XDG_RUNTIME_DIR/jbox-agent/<session_id>.sock`、未設定時は `/tmp/jbox-agent-<uid>/`） |
 | `EJS_SERVER_ONLY` | Runner が自動設定 (`1`) | ウィンドウを開かずローカル HTTP サーバモードで起動 |
 | `EJS_DATA_DIR` | Runner が自動設定 | `<runs_root>/<id>/data` を隔離データディレクトリとして指定 |
@@ -349,9 +351,10 @@ uv run --project tools/agent-runner jbox-agent mcp [--workers N]
 
 ```text
 <runs_root>/
-  ├── .slots/                             # 同時実行ゲート管理（gc 削除対象外）
+  ├── .slots/                             # 同時実行ゲート・自動 GC 管理（gc 削除対象外）
   │     ├── gate.lock                     # 短時間排他ロック（seq 採番・HoL 判定・スロット獲得）
   │     ├── seq                           # 単調増加キュー連番
+  │     ├── last_gc                       # 自動 GC の最終実行時刻・非ブロッキング flock ロックファイル
   │     └── slot-<i>.lock                 # 実行中ワーカーが保持するスロットロック（0 始まり: slot-0.lock .. slot-(workers-1).lock）
   └── <run_id | session_id>/
         ├── job.json                      # バッチジョブ状態・メタデータ

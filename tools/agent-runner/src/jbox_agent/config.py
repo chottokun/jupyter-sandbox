@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 from pathlib import Path
@@ -28,6 +29,8 @@ DEFAULT_WORKERS = 1
 MAX_QUEUE_SIZE = 64
 JOB_POLL_INTERVAL_SEC = 0.5
 WORKER_SPAWN_GRACE_SEC = 5.0
+AUTO_GC_INTERVAL_SEC = 3600.0
+DEFAULT_GC_MAX_AGE_HOURS = 24.0
 
 MCP_RUN_MAX_WAIT_SEC = 60.0
 MCP_STATUS_MAX_WAIT_SEC = 30.0
@@ -144,3 +147,23 @@ def resolve_slots_dir(runs_root: Path | None = None) -> Path:
     """同時実行ゲート用 .slots ディレクトリパスを返す。"""
     base = runs_root if runs_root is not None else resolve_runs_root()
     return base / ".slots"
+
+
+def resolve_auto_gc_enabled() -> bool:
+    """自動 GC が有効かを環境変数 JBOX_AUTO_GC から解決する（既定: True）。"""
+    val = os.environ.get("JBOX_AUTO_GC", "").strip().lower()
+    return val not in {"0", "false", "no", "off"}
+
+
+def resolve_gc_max_age_hours() -> float:
+    """自動 GC の保持期間（時間）を環境変数 JBOX_GC_MAX_AGE_HOURS から解決する（既定: 24.0）。"""
+    raw = os.environ.get("JBOX_GC_MAX_AGE_HOURS", "").strip()
+    if not raw:
+        return DEFAULT_GC_MAX_AGE_HOURS
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return DEFAULT_GC_MAX_AGE_HOURS
+    if not math.isfinite(parsed) or parsed < 0.0:
+        return DEFAULT_GC_MAX_AGE_HOURS
+    return parsed
