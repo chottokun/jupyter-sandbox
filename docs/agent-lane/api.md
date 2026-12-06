@@ -26,6 +26,7 @@
 - `uv` が利用可能であること（`tools/agent-runner` 内に独立した `pyproject.toml` と `uv.lock` を持ちます）。
 - Playwright のヘッドレスブラウザバイナリ（`webkit` / `chromium`、`tools/agent-runner/pyproject.toml` の `playwright==1.64.0` に対応）がインストール済みであること。
 - Rust サーババイナリ（`jupyter-sandbox`）と JupyterLite ビルド済みディレクトリ（`jupyterlite/`）が存在すること。
+- **版数結合（互換性に関する注意）**: Rust バイナリ（デスクトップ/サーバ）・`jupyterlite/` バンドル・`agent-runner`（`jbox-agent`）の 3 点は**同一リリースのセット**で揃えて使用してください。ブリッジ有効化の制御はサーバ側注入（`EJS_SERVER_ONLY=1` かつ `EJS_AGENT_BRIDGE=1`）と `agent-bridge-extension` 側の `PageConfig` 参照で結合しているため、旧バージョンと混在させるとブリッジが起動せず実行が失敗（`PlaywrightTimeoutError` 等）します。
 
 #### サーババイナリ・アセットの解決順
 リポジトリ内のパス解決では、まず現在の作業ディレクトリ（`cwd`）から上位へリポジトリルートを探索し、見つからない場合にパッケージ配置場所から探索します。
@@ -338,6 +339,7 @@ uv run --project tools/agent-runner jbox-agent mcp [--workers N]
 | `JBOX_GC_MAX_AGE_HOURS` | 利用者 / 呼び出し側 | 自動 GC による終端ジョブの保持期間（時間、既定: `24.0`、不正値時は `24.0` にフォールバック） |
 | `XDG_RUNTIME_DIR` | 利用者 / 呼び出し側 | セッション UDS ソケット配置先（`$XDG_RUNTIME_DIR/jbox-agent/<session_id>.sock`、未設定時は `/tmp/jbox-agent-<uid>/`） |
 | `EJS_SERVER_ONLY` | Runner が自動設定 (`1`) | ウィンドウを開かずローカル HTTP サーバモードで起動 |
+| `EJS_AGENT_BRIDGE` | Runner が自動設定 (`1`) | `EJS_SERVER_ONLY=1` と併用した場合のみ、サーバが `jupyter-lite.json` の `jupyter-config-data` に `jboxAgentBridge: true` を注入してエージェントブリッジを有効化（GUI 起動時および単体サーバ起動時は無効） |
 | `EJS_DATA_DIR` | Runner が自動設定 | `<runs_root>/<id>/data` を隔離データディレクトリとして指定 |
 | `EJS_NO_SEED` | Runner が自動設定 (`1`) | 隔離起動時の初期サンプルノートブック自動配置を抑止 |
 

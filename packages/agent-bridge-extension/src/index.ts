@@ -30,20 +30,11 @@ function bridgeError(message: string): BridgeErrorResult {
 }
 
 /**
- * オプトイン有効化フラグを判定する（決定 #10）。
- * URL クエリ ?jboxAgentBridge=1 または jupyter-config-data の jboxAgentBridge: true で有効。
+ * オプトイン有効化フラグを判定する（決定 #10 強化版）。
+ * サーバ側（EJS_SERVER_ONLY=1 かつ EJS_AGENT_BRIDGE=1）が jupyter-config-data に注入した
+ * jboxAgentBridge のみを有効条件とし、URL クエリ単独での有効化を拒否する。
  */
 function isBridgeEnabled(): boolean {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const queryVal = params.get('jboxAgentBridge');
-    if (queryVal === '1' || queryVal === 'true') {
-      return true;
-    }
-  } catch {
-    // ignore URL parse errors
-  }
-
   const configVal = PageConfig.getOption('jboxAgentBridge');
   return configVal === 'true' || configVal === '1';
 }

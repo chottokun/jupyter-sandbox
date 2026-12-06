@@ -98,9 +98,10 @@ class SandboxCore:
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
 
     async def start_server(self, timeout_sec: float = 30.0) -> str:
-        """EJS_SERVER_ONLY=1 で Rust サーバを起動し、EJS_SERVER_URL を取得する。"""
+        """EJS_SERVER_ONLY=1 と EJS_AGENT_BRIDGE=1 で Rust サーバを起動し、EJS_SERVER_URL を取得する。"""
         env = os.environ.copy()
         env["EJS_SERVER_ONLY"] = "1"
+        env["EJS_AGENT_BRIDGE"] = "1"
         env["EJS_DATA_DIR"] = str(self.data_dir)
         env["EJS_NO_SEED"] = "1"
         env["EJS_JUPYTERLITE_DIR"] = str(self.jupyterlite_dir)
@@ -195,7 +196,7 @@ class SandboxCore:
 
         self._page.on("console", _on_console)
 
-        target_url = f"{self.server_url}/lab/index.html?jboxAgentBridge=1"
+        target_url = f"{self.server_url}/lab/index.html"
         await self._page.goto(target_url, wait_until="domcontentloaded", timeout=timeout_sec * 1000)
         try:
             await self._page.wait_for_function(
