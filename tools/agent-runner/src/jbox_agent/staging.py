@@ -24,6 +24,44 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def validate_notebook_file(notebook_path: Path) -> None:
+    """ノートブックファイルの JSON 構文と最低限の構造を検証する。不正なら ValueError を送出する。"""
+    try:
+        raw = notebook_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Failed to read input notebook '{notebook_path}': {exc}") from exc
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid notebook JSON in '{notebook_path}': {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"Invalid notebook structure in '{notebook_path}': top-level JSON must be an object, got {type(data).__name__}"
+        )
+
+    cells = data.get("cells")
+    if not isinstance(cells, list):
+        raise ValueError(
+            f"Invalid notebook structure in '{notebook_path}': 'cells' must be a list"
+        )
+
+    if "nbformat" in data:
+        nbformat = data["nbformat"]
+        if isinstance(nbformat, bool) or not isinstance(nbformat, int):
+            raise ValueError(
+                f"Invalid notebook structure in '{notebook_path}': 'nbformat' must be an integer"
+            )
+
+    if "nbformat_minor" in data:
+        nbformat_minor = data["nbformat_minor"]
+        if isinstance(nbformat_minor, bool) or not isinstance(nbformat_minor, int):
+            raise ValueError(
+                f"Invalid notebook structure in '{notebook_path}': 'nbformat_minor' must be an integer"
+            )
+
+
 def _normalize_staged_kernelspec(dest_nb: Path) -> str | None:
     """ステージング済み .ipynb の kernelspec を必要に応じて 'python' へ正規化・補完する。"""
     try:
@@ -75,6 +113,7 @@ def stage_inputs(
     notebooks_dir: Path,
 ) -> tuple[str, list[str]]:
     """入力 .ipynb と追加ファイルを隔離 notebooks/ へコピーする（原本不干渉）。"""
+    validate_notebook_file(notebook_path)
     notebooks_dir.mkdir(parents=True, exist_ok=True)
     dest_nb = notebooks_dir / notebook_path.name
     shutil.copy2(notebook_path, dest_nb)

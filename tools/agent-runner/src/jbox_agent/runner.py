@@ -22,7 +22,14 @@ from .config import (
 )
 from .outputs import build_cell_result, enforce_notebook_caps
 from .sandbox import SandboxCore, SandboxCrashError, SandboxInfraError, make_run_id, read_jupyterlite_environment
-from .staging import compute_snapshot_diff, publish_artifacts, sha256_file, snapshot_directory, stage_inputs
+from .staging import (
+    compute_snapshot_diff,
+    publish_artifacts,
+    sha256_file,
+    snapshot_directory,
+    stage_inputs,
+    validate_notebook_file,
+)
 
 
 def utc_iso() -> str:
@@ -134,6 +141,10 @@ async def run_notebook(
 
     if not notebook_path.is_file():
         return _finish_infra_error(f"Input notebook not found: {notebook_path}")
+    try:
+        validate_notebook_file(notebook_path)
+    except ValueError as exc:
+        return _finish_infra_error(str(exc))
     for f in input_files or []:
         if not f.exists():
             return _finish_infra_error(f"Input file not found: {f}")

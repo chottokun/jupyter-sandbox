@@ -160,6 +160,15 @@ fn build_model(
     target: &Path,
     include_content: bool,
 ) -> Result<ContentsModel, (u16, String)> {
+    build_model_with_format(canonical_root, target, include_content, None)
+}
+
+fn build_model_with_format(
+    canonical_root: &Path,
+    target: &Path,
+    include_content: bool,
+    requested_format: Option<&str>,
+) -> Result<ContentsModel, (u16, String)> {
     let meta = fs::metadata(target).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             (404, "Not found".to_string())
@@ -257,7 +266,7 @@ fn build_model(
     let (content, format) = if include_content {
         let bytes =
             fs::read(target).map_err(|e| (500, format!("Failed to read file: {e}")))?;
-        if bytes.contains(&0) {
+        if requested_format == Some("base64") || bytes.contains(&0) {
             (
                 Some(serde_json::Value::String(STANDARD.encode(&bytes))),
                 Some("base64".to_string()),
@@ -331,6 +340,18 @@ fn parse_query_include_content(query: Option<&str>) -> bool {
     true
 }
 
+fn parse_query_format(query: Option<&str>) -> Option<&str> {
+    let q = query?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "format" && !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
 pub fn handle_request(
     mut request: Request,
     notebooks_dir: &Path,
@@ -393,7 +414,8 @@ fn dispatch(
     match request.method() {
         Method::Get => {
             let include_content = parse_query_include_content(query);
-            match build_model(&canonical_root, &target, include_content) {
+            let requested_format = parse_query_format(query);
+            match build_model_with_format(&canonical_root, &target, include_content, requested_format) {
                 Ok(model) => json_response(200, &model),
                 Err((code, msg)) => error_response(code, &msg),
             }
@@ -985,6 +1007,39 @@ mod tests {
         let (code, _) =
             perform_copy_from(&canonical_root, &canonical_inner, "folder").unwrap_err();
         assert_eq!(code, 400);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn build_model_respects_requested_base64_format_for_empty_and_text_files() {
+        let root = unique_temp_dir("base64-format");
+        fs::create_dir_all(&root).unwrap();
+        let canonical_root = fs::canonicalize(&root).unwrap();
+
+        let empty_file = canonical_root.join("empty.bin");
+        fs::write(&empty_file, b"").unwrap();
+        let model_empty =
+            build_model_with_format(&canonical_root, &empty_file, true, Some("base64")).unwrap();
+        assert_eq!(model_empty.format.as_deref(), Some("base64"));
+        assert_eq!(
+            model_empty.content,
+            Some(serde_json::Value::String(String::new()))
+        );
+
+        let text_file = canonical_root.join("hello.txt");
+        fs::write(&text_file, b"hello").unwrap();
+        let model_b64 =
+            build_model_with_format(&canonical_root, &text_file, true, Some("base64")).unwrap();
+        assert_eq!(model_b64.format.as_deref(), Some("base64"));
+        assert_eq!(
+            model_b64.content,
+            Some(serde_json::Value::String("aGVsbG8=".to_string()))
+        );
+
+        let model_default =
+            build_model_with_format(&canonical_root, &text_file, true, None).unwrap();
+        assert_eq!(model_default.format.as_deref(), Some("text"));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -580,3 +580,21 @@ def test_mcp_tools_direct_and_schema_registration(
         assert art_contents[1].mimeType == "image/png"
 
     asyncio.run(_check())
+
+
+def test_submit_job_rejects_invalid_notebook_json(tmp_path: Path, monkeypatch) -> None:
+    """submit_job は不正 JSON / 非ノートブック構造を即時 infra_error にする。"""
+    _setup_fake_env(tmp_path, monkeypatch)
+
+    nb_bad = tmp_path / "broken.ipynb"
+    nb_bad.write_text("{ this is not valid json !!!", encoding="utf-8")
+    job = jobs.submit_job(notebook_path=nb_bad, spawn_worker=False)
+    assert job["status"] == "infra_error"
+    assert "Invalid notebook JSON" in job["error_message"]
+    assert "line 1 column" in job["error_message"]
+
+    nb_not_nb = tmp_path / "not_nb.ipynb"
+    nb_not_nb.write_text('{"foo": "bar"}', encoding="utf-8")
+    job2 = jobs.submit_job(notebook_path=nb_not_nb, spawn_worker=False)
+    assert job2["status"] == "infra_error"
+    assert "'cells' must be a list" in job2["error_message"]

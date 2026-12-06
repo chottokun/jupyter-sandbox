@@ -24,7 +24,14 @@ from .config import (
 )
 from .outputs import build_cell_result, enforce_notebook_caps
 from .sandbox import SandboxCore, make_run_id
-from .staging import compute_snapshot_diff, publish_artifacts, sha256_file, snapshot_directory, stage_inputs
+from .staging import (
+    compute_snapshot_diff,
+    publish_artifacts,
+    sha256_file,
+    snapshot_directory,
+    stage_inputs,
+    validate_notebook_file,
+)
 
 
 def _session_dir(session_id: str) -> Path:
@@ -375,6 +382,9 @@ async def start_session_client(
     absolute_ttl: float,
 ) -> dict[str, Any]:
     """セッションデーモンをデタッチ起動し、ソケット応答可能になるまで待機する。"""
+    if not notebook_path.is_file():
+        raise FileNotFoundError(f"Input notebook not found: {notebook_path}")
+    validate_notebook_file(notebook_path)
     session_id = make_run_id("sess")
     sdir = _session_dir(session_id)
     sdir.mkdir(parents=True, exist_ok=True)

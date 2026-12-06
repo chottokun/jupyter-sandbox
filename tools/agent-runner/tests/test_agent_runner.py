@@ -321,8 +321,12 @@ def test_stage_inputs_adds_missing_kernelspec(tmp_path: Path) -> None:
     }
 
 
-def test_stage_inputs_preserves_python_and_invalid_json(tmp_path: Path) -> None:
-    """name=='python' と不正 JSON はそのままコピーしノートを出さない。"""
+def test_stage_inputs_preserves_python_and_rejects_invalid_notebooks(tmp_path: Path) -> None:
+    """name=='python' は不変で通り、不正 JSON や非ノートブック構造は stage_inputs で拒否される。"""
+    import pytest
+
+    from jbox_agent.staging import validate_notebook_file
+
     src_dir = tmp_path / "src"
     src_dir.mkdir()
 
@@ -336,17 +340,61 @@ def test_stage_inputs_preserves_python_and_invalid_json(tmp_path: Path) -> None:
     }
     py_text = json.dumps(py_data)
     nb_py.write_text(py_text, encoding="utf-8")
+    validate_notebook_file(nb_py)
     dir_py = tmp_path / "staged_py"
     _, notes_py = stage_inputs(nb_py, [], dir_py)
     assert notes_py == []
     assert (dir_py / "ok.ipynb").read_text(encoding="utf-8") == py_text
 
-    # 2) 不正 JSON は素通しで例外にしない
+    # 2) 不正 JSON は行・列情報付きで ValueError
     nb_bad = src_dir / "bad.ipynb"
-    bad_text = "{not valid json"
-    nb_bad.write_text(bad_text, encoding="utf-8")
-    dir_bad = tmp_path / "staged_bad"
-    rel_bad, notes_bad = stage_inputs(nb_bad, [], dir_bad)
-    assert rel_bad == "bad.ipynb"
-    assert notes_bad == []
-    assert (dir_bad / "bad.ipynb").read_text(encoding="utf-8") == bad_text
+    nb_bad.write_text("{ this is not valid json !!!", encoding="utf-8")
+    with pytest.raises(ValueError, match="line 1 column"):
+        stage_inputs(nb_bad, [], tmp_path / "staged_bad")
+
+    # 3) JSON だがトップレベルが dict でない
+    nb_list = src_dir / "list.ipynb"
+    nb_list.write_text("[1, 2, 3]", encoding="utf-8")
+    with pytest.raises(ValueError, match="top-level JSON must be an object"):
+        validate_notebook_file(nb_list)
+
+    # 4) JSON dict だが cells がリストでない
+    nb_nocells = src_dir / "nocells.ipynb"
+    nb_nocells.write_text('{"nbformat": 4, "cells": {}}', encoding="utf-8")
+    with pytest.raises(ValueError, match="'cells' must be a list"):
+        validate_notebook_file(nb_nocells)
+
+    # 5) nbformat の型が不正 (bool / str)
+    nb_bad_fmt = src_dir / "bad_fmt.ipynb"
+    nb_bad_fmt.write_text('{"nbformat": "4", "cells": []}', encoding="utf-8")
+    with pytest.raises(ValueError, match="'nbformat' must be an integer"):
+        validate_notebook_file(nb_bad_fmt)
+
+
+def test_run_notebook_and_session_reject_invalid_json(tmp_path: Path, monkeypatch) -> None:
+    """run_notebook と start_session_client は不正 JSON をサーバ起動前に即時拒否する。"""
+    import asyncio
+    import pytest
+
+    from jbox_agent.runner import run_notebook
+    from jbox_agent.session import start_session_client
+
+    monkeypatch.setenv("JBOX_AGENT_RUNS_DIR", str(tmp_path / "runs"))
+    nb_bad = tmp_path / "broken.ipynb"
+    nb_bad.write_text("{ this is not valid json !!!", encoding="utf-8")
+
+    res = asyncio.run(run_notebook(nb_bad, out_dir=tmp_path / "out"))
+    assert res["status"] == "infra_error"
+    assert "Invalid notebook JSON" in res["error_message"]
+    assert "line 1 column" in res["error_message"]
+
+    with pytest.raises(ValueError, match="Invalid notebook JSON"):
+        asyncio.run(
+            start_session_client(
+                notebook_path=nb_bad,
+                input_files=[],
+                browser_name="webkit",
+                idle_ttl=60.0,
+                absolute_ttl=120.0,
+            )
+        )

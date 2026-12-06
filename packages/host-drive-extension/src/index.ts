@@ -56,6 +56,17 @@ export class HostDrive implements Contents.IDrive {
         url.searchParams.set('format', options.format);
       }
     }
+    // When no explicit format is requested for a file read (e.g. Pyodide DriveFS.open),
+    // request base64 so DriveFS does not cache format='text' for empty/UTF-8 files and
+    // corrupt subsequent binary writes via TextDecoder('utf-8').
+    if (
+      !options?.format &&
+      options?.content !== false &&
+      options?.type !== 'notebook' &&
+      options?.type !== 'directory'
+    ) {
+      url.searchParams.set('format', 'base64');
+    }
 
     const res = await ServerConnection.makeRequest(url.toString(), {}, this._serverSettings);
     if (!res.ok) {
