@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.2.2](https://github.com/chottokun/jupyter-sandbox/compare/v3.2.1...v3.2.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **tauri:** load optional settings/overrides.json safely and remove broken menu items ([4063442](https://github.com/chottokun/jupyter-sandbox/commit/4063442be4be6d2f26f0c73b8071eda560b7ef24))
+* **ui:** improve AI cell copy, export feedback, zoom controls, and portable precedence ([b7f8b3d](https://github.com/chottokun/jupyter-sandbox/commit/b7f8b3d1b1eade8e8433a0221f6dd5f232dac3c7))
+
 ## [3.2.1](https://github.com/chottokun/jupyter-sandbox/compare/v3.2.0...v3.2.1) (2026-12-07)
 
 
