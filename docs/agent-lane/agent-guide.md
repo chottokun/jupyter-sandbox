@@ -98,7 +98,7 @@
 
 ## 5. 実践上の注意
 
-- **セルは小さく保つ**: バッチ実行ではセル単位タイムアウト（既定 60 秒）が適用されます。また `session` には `--cell-timeout` がなく UDS RPC のタイムアウトが `120.0` 秒固定（超過時は `SessionError` で失敗しつつデーモン側がロックを保持し続ける）のため、重い処理や長いパイプラインは適切な粒度で複数セルに分割してください。
+- **セルは小さく保つ**: バッチ実行ではセル単位タイムアウト（既定 60 秒）が適用されます。`session` でも `session start --cell-timeout`（既定 60 秒）でセル実行の上限を設定でき、超過したセルは `status: "timeout"` として返りますが、セッションは `kernel_hung` 状態へ遷移するため `session close` して新しいセッションを開始してください。重い処理や長いパイプラインは適切な粒度で複数セルに分割してください。
 - **日本語グラフは追加設定なしで描ける**: プリロード時に `japanize-noto-sans-jp` と `matplotlib.rcParams["axes.unicode_minus"] = False` が自動設定されます。フォント設定用のボイラープレートを自前で書く必要はありません。
 - **利用可能パッケージは `capabilities` とドキュメントで確認する**: Pyodide（WASM）環境では C 拡張を含む未移植パッケージは動作しません。`jbox-agent capabilities` ではプリロード済みパッケージを確認でき、その他の同梱オフライン wheel（`piplite.install(...)` で導入可能）や Pyodide 標準同梱パッケージは [bundled-packages.md](../references/bundled-packages.md) で確認できます。
 - **実行モデルの違いを意識する**: `jbox-agent run` は毎回クリーンな使い捨てカーネル（ステートレス）で実行されます。前回のセル実行状態を引き継いで反復修正したい場合のみ `jbox-agent session` を使ってください。
