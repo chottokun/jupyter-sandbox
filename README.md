@@ -114,11 +114,11 @@ Tauri 2 本番版は **完全隔離 (`STRICT`) 専用** として動作します
 
 ### 2. 依存導入 & アセットビルド
 ```bash
-npm install
+npm ci
 uv sync
 npm run build
 ```
-> `npm run build` は JupyterLab 拡張機能 3 種 (`build:ext`) と Pyodide 同梱 JupyterLite 静的ツリー (`build:jupyter`) を生成します。
+> `npm run build` は JupyterLab 拡張機能 4 種 (`build:ext`) と Pyodide 同梱 JupyterLite 静的ツリー (`build:jupyter`) を生成します。
 
 ### 3. 開発起動
 ```bash

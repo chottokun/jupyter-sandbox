@@ -31,7 +31,7 @@ uv sync
 npm run build
 ```
 
-> `npm run build` runs `build:ext` (the 3 JupyterLab extensions) and `build:jupyter` (Pyodide-bundled JupyterLite with `overrides.json` baked in).
+> `npm run build` runs `build:ext` (the 4 JupyterLab extensions) and `build:jupyter` (Pyodide-bundled JupyterLite with `overrides.json` baked in).
 
 ## 2. Windows Packaging
 

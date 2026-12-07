@@ -114,11 +114,11 @@ On first launch, the following sample notebooks are automatically seeded into `n
 
 ### 2. Install Dependencies & Build Assets
 ```bash
-npm install
+npm ci
 uv sync
 npm run build
 ```
-> `npm run build` builds the 3 JupyterLab extensions (`build:ext`) and the Pyodide-bundled JupyterLite static tree (`build:jupyter`).
+> `npm run build` builds the 4 JupyterLab extensions (`build:ext`) and the Pyodide-bundled JupyterLite static tree (`build:jupyter`).
 
 ### 3. Development Launch
 ```bash
