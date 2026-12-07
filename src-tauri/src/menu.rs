@@ -273,21 +273,6 @@ pub fn build_menu(app: &AppHandle, state: &BridgeState) -> Result<Menu<Wry>, Box
         .separator()
         .item(&MenuItem::with_id(
             app,
-            "open-overrides",
-            "Jupyter設定ファイルを開く (overrides.json)",
-            true,
-            None::<&str>,
-        )?)
-        .item(&MenuItem::with_id(
-            app,
-            "open-settings-dir",
-            "Jupyter設定フォルダを開く",
-            true,
-            None::<&str>,
-        )?)
-        .separator()
-        .item(&MenuItem::with_id(
-            app,
             "network-policy-locked",
             "外部ネットワーク接続: 完全隔離 (変更不可)",
             false,
@@ -429,14 +414,6 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         }
         "open-data-dir" => {
             open_directory(app, &state.data_dir);
-        }
-        "open-overrides" => {
-            let path = state.data_dir.join("settings").join("overrides.json");
-            open_file(app, &path, "設定ファイルが見つかりません。");
-        }
-        "open-settings-dir" => {
-            let path = state.data_dir.join("settings");
-            open_directory(app, &path);
         }
         "open-log-file" => {
             let path = state.data_dir.join("logs").join("app.log");

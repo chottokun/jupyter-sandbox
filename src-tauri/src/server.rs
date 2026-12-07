@@ -2,6 +2,7 @@ use crate::config::{categorize_packages, load_config, RuntimePaths};
 use crate::contents;
 use serde_json::{Map, Value};
 use std::fs::{self, File};
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -154,6 +155,57 @@ fn build_merged_kernel_settings(
     Value::Object(merged)
 }
 
+/// データ保存先の settings/overrides.json が存在する場合のみ読み込み、
+/// jupyter-config-data.settingsOverrides へプラグイン単位で安全にマージする。
+fn apply_user_overrides(config_data: &mut Map<String, Value>, data_dir: &Path) {
+    let overrides_path = data_dir.join("settings").join("overrides.json");
+    let raw = match fs::read_to_string(&overrides_path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == ErrorKind::NotFound => return,
+        Err(e) => {
+            crate::log_error!(
+                "overrides.json の読み込みに失敗しました ('{}'): {e}",
+                overrides_path.display()
+            );
+            return;
+        }
+    };
+
+    let parsed: Value = match serde_json::from_str(&raw) {
+        Ok(val) => val,
+        Err(e) => {
+            crate::log_error!(
+                "overrides.json の JSON 解析に失敗しました ('{}'): {e}",
+                overrides_path.display()
+            );
+            return;
+        }
+    };
+
+    let Some(user_overrides) = parsed.as_object() else {
+        crate::log_error!(
+            "overrides.json のルートは JSON オブジェクトである必要があります ('{}')",
+            overrides_path.display()
+        );
+        return;
+    };
+
+    let target_overrides = ensure_object_field(config_data, "settingsOverrides");
+    for (plugin_id, plugin_val) in user_overrides {
+        match (target_overrides.get_mut(plugin_id), plugin_val) {
+            // 既存値・上書き値の両方がオブジェクトの場合はキー単位で上書きし、他キーを保持する
+            (Some(Value::Object(existing_map)), Value::Object(user_map)) => {
+                for (k, v) in user_map {
+                    existing_map.insert(k.clone(), v.clone());
+                }
+            }
+            _ => {
+                target_overrides.insert(plugin_id.clone(), plugin_val.clone());
+            }
+        }
+    }
+}
+
 fn build_jupyter_lite_json_body(
     raw: &str,
     paths: &RuntimePaths,
@@ -167,6 +219,9 @@ fn build_jupyter_lite_json_body(
     }
     let root_obj = root.as_object_mut().expect("verified object");
     let config_data = ensure_object_field(root_obj, "jupyter-config-data");
+
+    // ユーザーが配置した settings/overrides.json があればカーネル設定より先にマージする
+    apply_user_overrides(config_data, &paths.data_dir);
 
     // Reload config.json on every request so preset/package changes take effect without restart.
     let app_cfg = load_config(paths);
@@ -430,6 +485,154 @@ mod tests {
         assert_eq!(
             on_out["jupyter-config-data"]["jboxAgentBridge"],
             Value::Bool(true)
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn user_overrides_json_merges_into_settings_overrides_and_preserves_kernel_config() {
+        let base = unique_temp_dir("user-overrides-merge");
+        let jl_dir = base.join("jupyterlite");
+        let data_dir = base.join("data");
+        let nb_dir = data_dir.join("notebooks");
+        let settings_dir = data_dir.join("settings");
+        fs::create_dir_all(&jl_dir).unwrap();
+        fs::create_dir_all(&nb_dir).unwrap();
+        fs::create_dir_all(&settings_dir).unwrap();
+
+        let paths = RuntimePaths {
+            jupyterlite_dir: jl_dir,
+            data_dir: data_dir.clone(),
+            notebooks_dir: nb_dir,
+            data_dir_source: DataDirSource::EnvVar,
+            migration_report: None,
+            startup_warnings: Vec::new(),
+        };
+
+        let base_json = serde_json::json!({
+            "jupyter-config-data": {
+                "settingsOverrides": {
+                    "@jupyterlab/notebook-extension:tracker": {
+                        "windowingMode": "contentVisibility",
+                        "maxNumberOutputs": 20,
+                        "showMinimap": false
+                    }
+                }
+            }
+        })
+        .to_string();
+
+        // 既存プラグインの一部キー上書き・新規プラグイン追加・カーネル設定の上書き試行を配置
+        fs::write(
+            settings_dir.join("overrides.json"),
+            serde_json::json!({
+                "@jupyterlab/notebook-extension:tracker": {
+                    "maxNumberOutputs": 50
+                },
+                "@jupyterlab/apputils-extension:themes": {
+                    "theme": "JupyterLab Dark"
+                },
+                "@jupyterlite/pyodide-kernel-extension:kernel": {
+                    "loadPyodideOptions": {
+                        "packages": ["evil-override"]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let out: Value = serde_json::from_str(
+            &build_jupyter_lite_json_body(&base_json, &paths, false).unwrap(),
+        )
+        .unwrap();
+        let overrides = &out["jupyter-config-data"]["settingsOverrides"];
+
+        // 既存プラグインの上書きと他キー保持を確認
+        assert_eq!(
+            overrides["@jupyterlab/notebook-extension:tracker"]["maxNumberOutputs"],
+            50
+        );
+        assert_eq!(
+            overrides["@jupyterlab/notebook-extension:tracker"]["windowingMode"],
+            "contentVisibility"
+        );
+        assert_eq!(
+            overrides["@jupyterlab/notebook-extension:tracker"]["showMinimap"],
+            false
+        );
+
+        // 新規プラグインの追加を確認
+        assert_eq!(
+            overrides["@jupyterlab/apputils-extension:themes"]["theme"],
+            "JupyterLab Dark"
+        );
+
+        // カーネルのパッケージ設定はアプリ管理設定で保護されることを確認
+        let kernel_pkgs = overrides["@jupyterlite/pyodide-kernel-extension:kernel"]
+            ["loadPyodideOptions"]["packages"]
+            .as_array()
+            .unwrap();
+        assert!(!kernel_pkgs.iter().any(|v| v == "evil-override"));
+        assert!(kernel_pkgs.iter().any(|v| v == "pandas"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn invalid_user_overrides_json_is_ignored_safely() {
+        let base = unique_temp_dir("user-overrides-invalid");
+        let jl_dir = base.join("jupyterlite");
+        let data_dir = base.join("data");
+        let nb_dir = data_dir.join("notebooks");
+        let settings_dir = data_dir.join("settings");
+        fs::create_dir_all(&jl_dir).unwrap();
+        fs::create_dir_all(&nb_dir).unwrap();
+        fs::create_dir_all(&settings_dir).unwrap();
+
+        let paths = RuntimePaths {
+            jupyterlite_dir: jl_dir,
+            data_dir: data_dir.clone(),
+            notebooks_dir: nb_dir,
+            data_dir_source: DataDirSource::EnvVar,
+            migration_report: None,
+            startup_warnings: Vec::new(),
+        };
+
+        let base_json = serde_json::json!({
+            "jupyter-config-data": {
+                "settingsOverrides": {
+                    "@jupyterlab/notebook-extension:tracker": {
+                        "maxNumberOutputs": 20
+                    }
+                }
+            }
+        })
+        .to_string();
+
+        // 1. 構文エラーの JSON でも失敗せず既定値を維持する
+        fs::write(settings_dir.join("overrides.json"), "{invalid json").unwrap();
+        let out1: Value = serde_json::from_str(
+            &build_jupyter_lite_json_body(&base_json, &paths, false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            out1["jupyter-config-data"]["settingsOverrides"]
+                ["@jupyterlab/notebook-extension:tracker"]["maxNumberOutputs"],
+            20
+        );
+
+        // 2. ルートがオブジェクトでない場合（配列など）も安全に無視する
+        fs::write(settings_dir.join("overrides.json"), "[]").unwrap();
+        let out2: Value = serde_json::from_str(
+            &build_jupyter_lite_json_body(&base_json, &paths, false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            out2["jupyter-config-data"]["settingsOverrides"]
+                ["@jupyterlab/notebook-extension:tracker"]["maxNumberOutputs"],
+            20
         );
 
         let _ = fs::remove_dir_all(&base);
