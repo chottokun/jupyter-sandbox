@@ -31,3 +31,20 @@ test('JupyterLite static scripts maintain clean bundle integrity without worker 
     );
   }
 });
+
+test('JupyterLite ビルド出力に不要ファイルが残存していないこと', (t) => {
+  const jupyterliteDir = path.join(__dirname, '../jupyterlite');
+  if (!fs.existsSync(jupyterliteDir)) {
+    t.skip('jupyterlite ディレクトリが存在しないためスキップします。');
+    return;
+  }
+
+  // prune_jupyterlite.js の検出ロジックを使って不要ファイルが 0 件であることを確認する
+  const { findUnwantedFiles } = require('../scripts/prune_jupyterlite.js');
+  const unwanted = findUnwantedFiles(jupyterliteDir);
+  assert.deepStrictEqual(
+    unwanted,
+    [],
+    `不要ファイルが検出されました (npm run prune:jupyter を実行してください): ${unwanted.join(', ')}`
+  );
+});

@@ -73,6 +73,9 @@ jobs:
       - name: Build project assets (Extensions + JupyterLite)
         run: npm run build
 
+      - name: Verify JupyterLite bundle (no unwanted files)
+        run: npm run verify:jupyter
+
       - name: Build Tauri NSIS installer
         run: npm run package:win
 

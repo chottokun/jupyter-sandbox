@@ -50,4 +50,9 @@ foreach ($file in $requiredFiles) {
     }
 }
 
+& node scripts/prune_jupyterlite.js --check --dir (Join-Path $StageDir "jupyterlite")
+if ($LASTEXITCODE -ne 0) {
+    throw "Portable stage verification failed: unwanted or missing files in jupyterlite"
+}
+
 Write-Host "Portable stage assembled and verified at $StageDir"

@@ -17,6 +17,7 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - "scripts/package_windows_portable.ps1"
+      - "scripts/prune_jupyterlite.js"
       - ".github/workflows/tauri-windows.yml"
   pull_request:
     branches:
@@ -33,6 +34,7 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - "scripts/package_windows_portable.ps1"
+      - "scripts/prune_jupyterlite.js"
       - ".github/workflows/tauri-windows.yml"
 
 concurrency:
@@ -74,6 +76,9 @@ jobs:
 
       - name: Build project assets (Extensions + JupyterLite)
         run: npm run build
+
+      - name: Verify JupyterLite bundle (no unwanted files)
+        run: npm run verify:jupyter
 
       - name: Build Tauri NSIS installer
         run: npm run package:win
