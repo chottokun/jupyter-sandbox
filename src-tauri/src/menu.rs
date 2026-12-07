@@ -161,9 +161,27 @@ pub fn build_menu(app: &AppHandle, state: &BridgeState) -> Result<Menu<Wry>, Box
             None::<&str>,
         )?)
         .separator()
-        .item(&PredefinedMenuItem::actual_size(app, Some("実際のサイズ"))?)
-        .item(&PredefinedMenuItem::zoom_in(app, Some("拡大"))?)
-        .item(&PredefinedMenuItem::zoom_out(app, Some("縮小"))?)
+        .item(&MenuItem::with_id(
+            app,
+            "zoom-reset",
+            "実際のサイズ",
+            true,
+            Some("CmdOrCtrl+0"),
+        )?)
+        .item(&MenuItem::with_id(
+            app,
+            "zoom-in",
+            "拡大",
+            true,
+            Some("CmdOrCtrl+="),
+        )?)
+        .item(&MenuItem::with_id(
+            app,
+            "zoom-out",
+            "縮小",
+            true,
+            Some("CmdOrCtrl+-"),
+        )?)
         .build()?;
 
     // ライブラリ -> プリセット一括設定
@@ -248,6 +266,11 @@ pub fn build_menu(app: &AppHandle, state: &BridgeState) -> Result<Menu<Wry>, Box
     let library_menu = lib_builder.build()?;
 
     // 設定
+    let (change_dir_label, change_dir_enabled) = if state.is_portable {
+        ("データ保存先: ポータブルモード (アプリ内 data/)", false)
+    } else {
+        ("データ保存先フォルダを変更...", true)
+    };
     let settings_menu = SubmenuBuilder::new(app, "設定")
         .item(&MenuItem::with_id(
             app,
@@ -259,8 +282,8 @@ pub fn build_menu(app: &AppHandle, state: &BridgeState) -> Result<Menu<Wry>, Box
         .item(&MenuItem::with_id(
             app,
             "change-data-dir",
-            "データ保存先フォルダを変更...",
-            true,
+            change_dir_label,
+            change_dir_enabled,
             None::<&str>,
         )?)
         .item(&MenuItem::with_id(
@@ -371,6 +394,21 @@ fn open_file(app: &AppHandle, path: &Path, missing_message: &str) {
     }
 }
 
+const MIN_ZOOM: f64 = 0.5;
+const MAX_ZOOM: f64 = 2.0;
+const ZOOM_STEP: f64 = 0.1;
+
+/// 現在の倍率とアクション ID から次の WebView ズーム倍率を計算する
+fn compute_next_zoom(current: f64, action: &str) -> f64 {
+    let raw = match action {
+        "zoom-reset" => 1.0,
+        "zoom-in" => current + ZOOM_STEP,
+        "zoom-out" => current - ZOOM_STEP,
+        _ => current,
+    };
+    ((raw * 10.0).round() / 10.0).clamp(MIN_ZOOM, MAX_ZOOM)
+}
+
 fn reload_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.reload();
@@ -442,7 +480,26 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
                 let _ = win.set_fullscreen(!current);
             }
         }
+        "zoom-reset" | "zoom-in" | "zoom-out" => {
+            let next_zoom = {
+                let mut guard = state
+                    .zoom_level
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let next = compute_next_zoom(*guard, id);
+                *guard = next;
+                next
+            };
+            if let Some(win) = app.get_webview_window("main") {
+                if let Err(e) = win.set_zoom(next_zoom) {
+                    crate::log_error!("WebView のズーム変更に失敗しました ({next_zoom}): {e}");
+                }
+            }
+        }
         "change-data-dir" => {
+            if state.is_portable {
+                return;
+            }
             let app_handle = app.clone();
             app.dialog()
                 .file()
@@ -570,5 +627,14 @@ mod tests {
         let (prog_macos, args_macos) = open_command_for_os("macos", Path::new("/tmp/nb"));
         assert_eq!(prog_macos, "open");
         assert_eq!(args_macos, vec![OsString::from("/tmp/nb")]);
+    }
+
+    #[test]
+    fn compute_next_zoom_steps_and_clamps() {
+        assert_eq!(compute_next_zoom(1.0, "zoom-in"), 1.1);
+        assert_eq!(compute_next_zoom(1.0, "zoom-out"), 0.9);
+        assert_eq!(compute_next_zoom(1.6, "zoom-reset"), 1.0);
+        assert_eq!(compute_next_zoom(2.0, "zoom-in"), 2.0);
+        assert_eq!(compute_next_zoom(0.5, "zoom-out"), 0.5);
     }
 }

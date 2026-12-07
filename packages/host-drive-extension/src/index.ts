@@ -228,6 +228,44 @@ export class HostDrive implements Contents.IDrive {
   }
 }
 
+/**
+ * 画面右下にステータストーストを表示する（preload-extension のトースト要素があれば再利用する）
+ */
+function showStatusToast(message: string, durationMs: number = 3500): void {
+  let toast = document.getElementById('sandbox-status-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'sandbox-status-toast';
+    toast.style.position = 'fixed';
+    toast.style.bottom = '28px';
+    toast.style.right = '20px';
+    toast.style.zIndex = '10000';
+    toast.style.padding = '8px 14px';
+    toast.style.borderRadius = '6px';
+    toast.style.backgroundColor = 'var(--jp-layout-color2, #2b2b2b)';
+    toast.style.color = 'var(--jp-ui-font-color1, #ffffff)';
+    toast.style.border = '1px solid var(--jp-border-color1, #555555)';
+    toast.style.boxShadow = '0 4px 12px rgba(0, 0, 0, 0.25)';
+    toast.style.fontSize = '12px';
+    toast.style.fontFamily = 'var(--jp-ui-font-family, sans-serif)';
+    toast.style.transition = 'opacity 0.25s ease';
+    toast.style.pointerEvents = 'none';
+    document.body.appendChild(toast);
+  }
+  toast.textContent = message;
+  toast.style.opacity = '1';
+
+  const prevTimer = (toast as any)._hideTimer;
+  if (prevTimer) {
+    clearTimeout(prevTimer);
+  }
+  if (durationMs > 0) {
+    (toast as any)._hideTimer = setTimeout(() => {
+      if (toast) toast.style.opacity = '0';
+    }, durationMs);
+  }
+}
+
 const hostDrivePlugin: JupyterFrontEndPlugin<void> = {
   id: 'electron-jupyter-sandbox:host-drive-extension',
   autoStart: true,
@@ -294,9 +332,24 @@ const hostDrivePlugin: JupyterFrontEndPlugin<void> = {
               exportContent = String(model.content || '');
             }
 
-            await electronApp.completeExportFile(payload.targetPath, exportContent, format);
-          } catch (err) {
+            const res = await electronApp.completeExportFile(payload.targetPath, exportContent, format);
+            if (res?.success) {
+              const savedName = payload.targetPath.split(/[/\\]/).pop() || targetApiPath;
+              showStatusToast(`✅ エクスポートしました: ${savedName}`, 3500);
+            } else {
+              showStatusToast(`❌ エクスポートに失敗しました: ${res?.error || '不明なエラー'}`, 4500);
+            }
+          } catch (err: any) {
             console.error('[HostDrive] Failed to export active document:', err);
+            if (typeof electronApp.cancelExportFile === 'function') {
+              await electronApp.cancelExportFile(payload.targetPath).catch(() => {});
+            }
+            const msg = String(err?.message || err || '');
+            if (msg.includes('Not Found') || msg.includes('404')) {
+              showStatusToast('⚠️ エクスポート対象のノートブックが見つかりません。ノートブックを開いてから再度お試しください。', 4500);
+            } else {
+              showStatusToast(`❌ エクスポートに失敗しました: ${msg || '不明なエラー'}`, 4500);
+            }
           }
         });
       }

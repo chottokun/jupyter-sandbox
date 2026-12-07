@@ -55,6 +55,11 @@
         format: format,
       });
     },
+    cancelExportFile: function (targetPath) {
+      return window.__TAURI__.core.invoke("ejs_cancel_export_file", {
+        targetPath: targetPath,
+      });
+    },
     onFileImported: function (cb) {
       return subscribe("app:file-imported", cb);
     },

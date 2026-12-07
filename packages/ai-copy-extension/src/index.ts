@@ -4,6 +4,7 @@ import { CodeCell, ICodeCellModel } from '@jupyterlab/cells';
 import { IOutputModel } from '@jupyterlab/rendermime';
 import {
   buildAIPrompt,
+  buildCellOutputAIPrompt,
   buildNotebookAIPrompt,
   ErrorOutputJson,
   NotebookCellSummary
@@ -15,24 +16,41 @@ const aiCopyPlugin: JupyterFrontEndPlugin<void> = {
   requires: [INotebookTracker],
   activate: (app: JupyterFrontEnd, tracker: INotebookTracker) => {
 
+    const updateCellCopyButton = (cellModel: ICodeCellModel, nbPanel: NotebookPanel) => {
+      const cellWidget = nbPanel.content.widgets.find(w => w.model.id === cellModel.id) as CodeCell | undefined;
+      if (!cellWidget) return;
+
+      const outputsList = cellModel.outputs;
+      if (outputsList.length === 0) {
+        // 出力がクリアされた場合は古いボタンを削除する
+        removeAICopyButton(cellWidget);
+        return;
+      }
+
+      let errorOutput: IOutputModel | undefined;
+      for (let i = 0; i < outputsList.length; i++) {
+        const out = outputsList.get(i);
+        if (out.type === 'error') {
+          errorOutput = out;
+          break;
+        }
+      }
+
+      if (errorOutput) {
+        attachOrUpdateAICopyButton(cellWidget, nbPanel, { mode: 'error', errorOutput });
+      } else {
+        const outputText = extractCellOutputText(outputsList);
+        attachOrUpdateAICopyButton(cellWidget, nbPanel, { mode: 'output', outputText });
+      }
+    };
+
     const setupCellObserver = (cellModel: unknown, nbPanel: NotebookPanel) => {
       if (cellModel && typeof cellModel === 'object' && 'type' in cellModel && (cellModel as { type: string }).type === 'code') {
         const codeCellModel = cellModel as ICodeCellModel;
-        codeCellModel.outputs.changed.connect((outputsList) => {
-          let errorOutput: IOutputModel | undefined;
-          for (let i = 0; i < outputsList.length; i++) {
-            const out = outputsList.get(i);
-            if (out.type === 'error') {
-              errorOutput = out;
-              break;
-            }
-          }
-          if (!errorOutput) return;
-
-          const cellWidget = nbPanel.content.widgets.find(w => w.model.id === codeCellModel.id) as CodeCell | undefined;
-          if (!cellWidget) return;
-
-          attachAICopyButton(cellWidget, errorOutput, nbPanel);
+        // 既にロード済みのセルに出力がある場合も初期反映する
+        updateCellCopyButton(codeCellModel, nbPanel);
+        codeCellModel.outputs.changed.connect(() => {
+          updateCellCopyButton(codeCellModel, nbPanel);
         });
       }
     };
@@ -79,54 +97,113 @@ function getPreviousCodeCells(nbPanel: NotebookPanel, targetCellId: string, maxC
   return collected.slice(-maxCells);
 }
 
-function attachAICopyButton(cellWidget: CodeCell, errorOutput: IOutputModel, nbPanel: NotebookPanel) {
-  const outputAreaNode = cellWidget.outputArea.node;
-  const existingBtn = outputAreaNode.querySelector('.ai-copy-btn') as HTMLButtonElement | null;
+type CellCopyMode =
+  | { mode: 'error'; errorOutput: IOutputModel }
+  | { mode: 'output'; outputText: string };
+
+function extractCellOutputText(outputsList: ICodeCellModel['outputs']): string {
+  const parts: string[] = [];
+  for (let i = 0; i < outputsList.length; i++) {
+    const out = outputsList.get(i);
+    const raw = out.toJSON() as any;
+    if (raw.text) {
+      parts.push(Array.isArray(raw.text) ? raw.text.join('') : String(raw.text));
+    } else if (raw.data && raw.data['text/plain']) {
+      const plain = raw.data['text/plain'];
+      parts.push(Array.isArray(plain) ? plain.join('') : String(plain));
+    }
+  }
+  return parts.join('\n');
+}
+
+function removeAICopyButton(cellWidget: CodeCell) {
+  const existingBtn = cellWidget.outputArea.node.querySelector('.ai-copy-btn') as HTMLButtonElement | null;
   if (existingBtn) {
-    // 最新のエラー出力にハンドラーを更新
-    bindCopyButtonHandler(existingBtn, cellWidget, errorOutput, nbPanel);
-    return;
+    const timer = (existingBtn as any)._resetTimer;
+    if (timer) {
+      clearTimeout(timer);
+    }
+    existingBtn.remove();
+  }
+}
+
+function attachOrUpdateAICopyButton(
+  cellWidget: CodeCell,
+  nbPanel: NotebookPanel,
+  state: CellCopyMode
+) {
+  const outputAreaNode = cellWidget.outputArea.node;
+  let btn = outputAreaNode.querySelector('.ai-copy-btn') as HTMLButtonElement | null;
+
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.style.margin = '6px 0';
+    btn.style.padding = '4px 10px';
+    btn.style.fontSize = '12px';
+    btn.style.borderRadius = '4px';
+    btn.style.cursor = 'pointer';
+    outputAreaNode.insertBefore(btn, outputAreaNode.firstChild);
+  } else {
+    // 状態更新時に以前のラベル復元タイマーが残っていれば解除する
+    const prevTimer = (btn as any)._resetTimer;
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      (btn as any)._resetTimer = undefined;
+    }
   }
 
-  const btn = document.createElement('button');
-  btn.className = 'ai-copy-btn jp-mod-styled jp-mod-reject';
-  btn.innerText = '🤖 AI用にエラーをコピー';
-  btn.title = 'エラー内容と前後のコード文脈をAI質問用プロンプトとしてクリップボードへコピーします';
-  btn.style.margin = '6px 0';
-  btn.style.padding = '4px 10px';
-  btn.style.fontSize = '12px';
-  btn.style.borderRadius = '4px';
-  btn.style.cursor = 'pointer';
+  const defaultLabel = state.mode === 'error'
+    ? '🤖 AI用にエラーをコピー'
+    : '🤖 AI用にセルと出力をコピー';
 
-  bindCopyButtonHandler(btn, cellWidget, errorOutput, nbPanel);
-  outputAreaNode.insertBefore(btn, outputAreaNode.firstChild);
+  btn.className = state.mode === 'error'
+    ? 'ai-copy-btn jp-mod-styled jp-mod-reject'
+    : 'ai-copy-btn jp-mod-styled jp-mod-accept';
+  btn.innerText = defaultLabel;
+  btn.title = state.mode === 'error'
+    ? 'エラー内容と前後のコード文脈をAI質問用プロンプトとしてクリップボードへコピーします'
+    : 'セルのコードと出力内容、前後の文脈をAI相談用プロンプトとしてクリップボードへコピーします';
+
+  bindCopyButtonHandler(btn, cellWidget, nbPanel, state, defaultLabel);
 }
 
 function bindCopyButtonHandler(
   btn: HTMLButtonElement,
   cellWidget: CodeCell,
-  errorOutput: IOutputModel,
-  nbPanel: NotebookPanel
+  nbPanel: NotebookPanel,
+  state: CellCopyMode,
+  defaultLabel: string
 ) {
   btn.onclick = async () => {
+    const prevTimer = (btn as any)._resetTimer;
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+    }
     try {
       const sourceCode = cellWidget.model.sharedModel.getSource();
-      const errorJson = errorOutput.toJSON() as ErrorOutputJson;
       const previousCells = getPreviousCodeCells(nbPanel, cellWidget.model.id, 3);
       const notebookName = nbPanel.context.path || undefined;
 
-      const prompt = buildAIPrompt(sourceCode, errorJson, {
-        notebookName,
-        previousCells
-      });
+      const prompt = state.mode === 'error'
+        ? buildAIPrompt(sourceCode, state.errorOutput.toJSON() as ErrorOutputJson, {
+            notebookName,
+            previousCells
+          })
+        : buildCellOutputAIPrompt(sourceCode, state.outputText, {
+            notebookName,
+            previousCells
+          });
 
       await navigator.clipboard.writeText(prompt);
       btn.innerText = '✅ コピー完了！';
-      setTimeout(() => { btn.innerText = '🤖 AI用にエラーをコピー'; }, 2500);
     } catch (err) {
-      console.error('Failed to copy AI error prompt:', err);
+      console.error('Failed to copy AI prompt:', err);
       btn.innerText = '❌ コピー失敗';
-      setTimeout(() => { btn.innerText = '🤖 AI用にエラーをコピー'; }, 2500);
+    } finally {
+      (btn as any)._resetTimer = setTimeout(() => {
+        btn.innerText = defaultLabel;
+        (btn as any)._resetTimer = undefined;
+      }, 2500);
     }
   };
 }

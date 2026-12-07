@@ -65,6 +65,62 @@ export function buildAIPrompt(
   return lines.join('\n');
 }
 
+/**
+ * 通常出力（エラーなし）のセルと出力内容を AI 相談用プロンプトとして整形する
+ */
+export function buildCellOutputAIPrompt(
+  sourceCode: string,
+  outputText: string,
+  options?: AIPromptContextOptions
+): string {
+  const lines: string[] = [
+    '以下のJupyter (Python/Pyodide WASM) 環境でコードを実行しました。',
+    '出力結果を確認し、改善案や修正したコードを提示してください。'
+  ];
+
+  if (options?.notebookName) {
+    lines.push('', `【対象ノートブック】 ${options.notebookName}`);
+  }
+
+  const prevCells = (options?.previousCells || []).map(c => c.trim()).filter(Boolean);
+  if (prevCells.length > 0) {
+    lines.push(
+      '',
+      '【直前のセルの文脈（定義済み変数・インポート等）】',
+      '```python',
+      prevCells.join('\n\n# --- 次のセル ---\n\n'),
+      '```'
+    );
+  }
+
+  // ANSI エスケープコードを除去し、長すぎる出力は先頭 2000 文字で省略する
+  const cleanOutput = (outputText || '').replace(/\u001b\[[0-9;]*[a-zA-Z]/g, '').trim();
+  const maxLen = 2000;
+  let displayOut: string;
+  if (!cleanOutput) {
+    displayOut = '(テキスト出力なし / リッチ・画像出力のみ)';
+  } else if (cleanOutput.length > maxLen) {
+    displayOut = `${cleanOutput.slice(0, maxLen)}\n... (省略)`;
+  } else {
+    displayOut = cleanOutput;
+  }
+
+  lines.push(
+    '',
+    '【実行コード】',
+    '```python',
+    sourceCode,
+    '```',
+    '',
+    '【実行出力】',
+    '```text',
+    displayOut,
+    '```'
+  );
+
+  return lines.join('\n');
+}
+
 export function buildNotebookAIPrompt(
   cells: NotebookCellSummary[],
   notebookName?: string

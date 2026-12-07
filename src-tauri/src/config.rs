@@ -554,16 +554,17 @@ fn resolve_data_dir_from_inputs(inputs: &DataDirInputs) -> Result<ResolvedDataDi
             source: DataDirSource::EnvVar,
         });
     }
-    if let Some(ref bootstrap_dir) = inputs.bootstrap_data_dir {
-        return Ok(ResolvedDataDir {
-            path: bootstrap_dir.clone(),
-            source: DataDirSource::BootstrapSettings,
-        });
-    }
+    // ポータブル版（portable.marker または exe 横の data/）は PC 側の bootstrap 設定より優先する
     if let Some(portable_dir) = inputs.exe_dir.as_deref().and_then(detect_portable_data_dir) {
         return Ok(ResolvedDataDir {
             path: portable_dir,
             source: DataDirSource::Portable,
+        });
+    }
+    if let Some(ref bootstrap_dir) = inputs.bootstrap_data_dir {
+        return Ok(ResolvedDataDir {
+            path: bootstrap_dir.clone(),
+            source: DataDirSource::BootstrapSettings,
         });
     }
     if let Some(ref legacy_override) = inputs.legacy_config_data_dir {
@@ -917,10 +918,31 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_beats_portable_and_legacy_and_documents() {
-        let exe_dir = unique_temp_dir("bootstrap-beats-portable");
+    fn portable_beats_bootstrap_and_legacy_and_documents() {
+        let exe_dir = unique_temp_dir("portable-beats-bootstrap");
         fs::create_dir_all(&exe_dir).unwrap();
         fs::write(exe_dir.join("portable.marker"), "marker").unwrap();
+
+        let inputs = DataDirInputs {
+            env_data_dir: None,
+            bootstrap_data_dir: Some(PathBuf::from("/tmp/from-bootstrap")),
+            exe_dir: Some(exe_dir.clone()),
+            legacy_config_data_dir: Some(PathBuf::from("/tmp/from-legacy-cfg")),
+            documents_default: Some(PathBuf::from("/tmp/from-docs")),
+            legacy_default: Some(PathBuf::from("/tmp/from-legacy-default")),
+        };
+
+        let resolved = resolve_data_dir_from_inputs(&inputs).unwrap();
+        assert_eq!(resolved.source, DataDirSource::Portable);
+        assert_eq!(resolved.path, exe_dir.join("data"));
+
+        let _ = fs::remove_dir_all(&exe_dir);
+    }
+
+    #[test]
+    fn bootstrap_beats_legacy_redirect_and_documents_when_not_portable() {
+        let exe_dir = unique_temp_dir("bootstrap-beats-legacy");
+        fs::create_dir_all(&exe_dir).unwrap();
 
         let inputs = DataDirInputs {
             env_data_dir: None,

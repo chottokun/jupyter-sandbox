@@ -48,6 +48,8 @@ fn main() {
         notebooks_dir: paths.notebooks_dir.clone(),
         data_dir: paths.data_dir.clone(),
         config_path: paths.data_dir.join("config.json"),
+        is_portable: paths.data_dir_source == config::DataDirSource::Portable,
+        zoom_level: Mutex::new(1.0),
         pending_export_targets: Mutex::new(HashSet::new()),
     };
 
@@ -65,6 +67,7 @@ fn main() {
             bridge::ejs_open_file,
             bridge::ejs_save_file,
             bridge::ejs_complete_export_file,
+            bridge::ejs_cancel_export_file,
         ])
         .setup(move |app| {
             let (port, _handle) = server::start(paths)

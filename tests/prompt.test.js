@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const {
   buildAIPrompt,
+  buildCellOutputAIPrompt,
   buildNotebookAIPrompt,
   formatTraceback
 } = require('../packages/ai-copy-extension/lib/prompt.js');
@@ -76,4 +77,22 @@ test('buildNotebookAIPrompt formats full notebook cells and truncates long outpu
   assert.strictEqual(prompt.includes('... (省略)'), true);
   assert.strictEqual(prompt.includes('【エラー出力】'), true);
   assert.strictEqual(prompt.includes('ZeroDivisionError: division by zero'), true);
+});
+
+test('buildCellOutputAIPrompt formats normal output, strips ANSI, and truncates long text', () => {
+  const longOutput = `\u001b[32m${'B'.repeat(2100)}\u001b[0m`;
+  const prompt = buildCellOutputAIPrompt('print(df.head())', longOutput, {
+    notebookName: 'sales.ipynb',
+    previousCells: ['import pandas as pd']
+  });
+
+  assert.strictEqual(prompt.includes('【対象ノートブック】 sales.ipynb'), true);
+  assert.strictEqual(prompt.includes('import pandas as pd'), true);
+  assert.strictEqual(prompt.includes('print(df.head())'), true);
+  assert.strictEqual(prompt.includes('【実行出力】'), true);
+  assert.strictEqual(prompt.includes('\u001b['), false);
+  assert.strictEqual(prompt.includes('... (省略)'), true);
+
+  const emptyPrompt = buildCellOutputAIPrompt('plt.show()', '');
+  assert.strictEqual(emptyPrompt.includes('(テキスト出力なし / リッチ・画像出力のみ)'), true);
 });

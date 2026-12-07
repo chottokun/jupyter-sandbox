@@ -12,6 +12,8 @@ pub struct BridgeState {
     pub notebooks_dir: PathBuf,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
+    pub is_portable: bool,
+    pub zoom_level: Mutex<f64>,
     pub pending_export_targets: Mutex<HashSet<PathBuf>>,
 }
 
@@ -214,6 +216,15 @@ pub fn ejs_complete_export_file(
             file_path: None,
             error: Some(e.to_string()),
         },
+    }
+}
+
+/// フロントエンド側でエクスポート対象取得等に失敗した場合に未消費の許可パスを破棄する
+#[tauri::command]
+pub fn ejs_cancel_export_file(state: State<BridgeState>, target_path: String) {
+    let path = PathBuf::from(&target_path);
+    if let Ok(mut pending) = state.pending_export_targets.lock() {
+        pending.remove(&path);
     }
 }
 
