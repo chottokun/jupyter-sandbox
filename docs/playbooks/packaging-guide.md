@@ -31,7 +31,7 @@ uv sync
 npm run build
 ```
 
-> `npm run build` は `build:ext`（JupyterLab 拡張 3 種）と `build:jupyter`（Pyodide 同梱 JupyterLite + `overrides.json` 焼き込み）を実行します。
+> `npm run build` は `build:ext`（JupyterLab 拡張 4 種）と `build:jupyter`（Pyodide 同梱 JupyterLite + `overrides.json` 焼き込み）を実行します。
 
 ## 2. Windows 向けパッケージング
 
