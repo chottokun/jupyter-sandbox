@@ -1,5 +1,26 @@
 # Changelog
 
+## [3.2.1](https://github.com/chottokun/jupyter-sandbox/compare/v3.2.0...v3.2.1) (2026-12-07)
+
+
+### Dependencies & Build
+
+* prune unwanted JupyterLite/Pyodide files and verify bundle ([0bdd929](https://github.com/chottokun/jupyter-sandbox/commit/0bdd9292a6001e39549cfff483706a6e20e184a7))
+
+
+### Continuous Integration
+
+* set 7-day retention for Windows build artifacts ([20fa7d0](https://github.com/chottokun/jupyter-sandbox/commit/20fa7d08714944c03fb1d2f32578563824cd9996))
+* set 7-day retention for Windows build artifacts ([40fa480](https://github.com/chottokun/jupyter-sandbox/commit/40fa480d38e92f7453a6fb57dc0e6ba65c79ebf8))
+
+
+### Documentation
+
+* fix extension count (3 to 4) and align README install step to npm ci ([2fad265](https://github.com/chottokun/jupyter-sandbox/commit/2fad26528291737c5d2cf4c278bc8e7d13872729))
+* fix extension count (3 to 4) and align README install step to npm ci ([c465fb7](https://github.com/chottokun/jupyter-sandbox/commit/c465fb7d981aafef4c0411638be1bc6222c31d49))
+* fix stale session cell-timeout note in agent guide ([60f2f4d](https://github.com/chottokun/jupyter-sandbox/commit/60f2f4d91e10e3cdfbc4c2a64d9ed14b1341a355))
+* fix stale session cell-timeout note in agent guide ([c27f261](https://github.com/chottokun/jupyter-sandbox/commit/c27f2619c0babe7c6e945a324eda087d8ac00e89))
+
 ## [3.2.0](https://github.com/chottokun/jupyter-sandbox/compare/v3.1.0...v3.2.0) (2026-12-06)
 
 
