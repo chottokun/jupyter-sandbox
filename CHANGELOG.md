@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.2.3](https://github.com/chottokun/jupyter-sandbox/compare/v3.2.2...v3.2.3) (2026-12-25)
+
+
+### Dependencies & Build
+
+* **deps:** bump domutils from 4.0.2 to 4.1.2 ([457ee13](https://github.com/chottokun/jupyter-sandbox/commit/457ee13def156e6fa54c0f4ca92b5f8c2aff724d))
+* **deps:** bump domutils from 4.0.2 to 4.1.2 ([a21376d](https://github.com/chottokun/jupyter-sandbox/commit/a21376d86bbe2787c64370624b13d61e10ad37dc))
+* **deps:** bump es-toolkit from 1.52.0 to 1.54.0 ([b14fadb](https://github.com/chottokun/jupyter-sandbox/commit/b14fadbb71cae2db752b0d116a09e26cad8d4225))
+* **deps:** bump es-toolkit from 1.52.0 to 1.54.0 ([a87c5f4](https://github.com/chottokun/jupyter-sandbox/commit/a87c5f4c61ece1d0db2ef429c5cdd32020caa0fc))
+* **deps:** bump postcss-selector-parser from 7.1.6 to 7.2.1 ([bb90bf9](https://github.com/chottokun/jupyter-sandbox/commit/bb90bf9abe7590e5f3dedb8c8ec784436879f12e))
+* **deps:** bump postcss-selector-parser from 7.1.6 to 7.2.1 ([8149a47](https://github.com/chottokun/jupyter-sandbox/commit/8149a4743c6ec6eb098a8de7414417395be0150b))
+
 ## [3.2.2](https://github.com/chottokun/jupyter-sandbox/compare/v3.2.1...v3.2.2) (2026-12-07)
 
 
